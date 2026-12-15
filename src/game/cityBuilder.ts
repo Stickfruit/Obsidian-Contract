@@ -95,6 +95,10 @@ export interface DriveableVehicleSpec {
   driverHead?: THREE.Mesh;
   beaconMesh?: THREE.Mesh;
   hood: THREE.Mesh;
+  trunkLid: THREE.Mesh;
+  roof: THREE.Mesh;
+  leftPanel: THREE.Mesh;
+  rightPanel: THREE.Mesh;
   frontBumper: THREE.Mesh;
   rearBumper: THREE.Mesh;
   leftDoor: THREE.Mesh;
@@ -102,13 +106,30 @@ export interface DriveableVehicleSpec {
   steeringWheel: THREE.Group;
   driverHands: THREE.Group;
   wheels: THREE.Mesh[];
+  bodyMat: THREE.MeshPhysicalMaterial;
+  leftScratchDecal: THREE.Mesh;
+  rightScratchDecal: THREE.Mesh;
+  frontScratchDecal: THREE.Mesh;
+  rearScratchDecal: THREE.Mesh;
+  windshieldCrackOverlay: THREE.Mesh;
+  sideWinCrackOverlay: THREE.Mesh;
+  windshieldCracked: boolean;
   windshieldBroken: boolean;
+  sideWindowsCracked: boolean;
   sideWindowsBroken: boolean;
   hoodDetached: boolean;
+  trunkDetached: boolean;
+  roofDetached: boolean;
+  leftPanelDetached: boolean;
+  rightPanelDetached: boolean;
   frontBumperDetached: boolean;
   rearBumperDetached: boolean;
   leftDoorDetached: boolean;
   rightDoorDetached: boolean;
+  wallScrapeTimerLeft: number;
+  wallScrapeTimerRight: number;
+  exploded: boolean;
+  smokeTimer: number;
   colliderIndex: number;
   locked: boolean;
   isNpcTraffic: boolean;
@@ -708,6 +729,72 @@ export function createDriveableVehicle(
   car.add(bloodDecal);
   disposables.push(bloodDecalTex, bloodDecalGeo, bloodDecalMat);
 
+  const crackCanvas = document.createElement('canvas');
+  crackCanvas.width = 512;
+  crackCanvas.height = 256;
+  const crctx = crackCanvas.getContext('2d');
+  if (crctx) {
+    crctx.clearRect(0, 0, 512, 256);
+    const points = [
+      [180, 118],
+      [352, 112],
+    ];
+    for (const [cxp, cyp] of points) {
+      crctx.fillStyle = 'rgba(240, 249, 255, 0.85)';
+      crctx.beginPath();
+      crctx.arc(cxp, cyp, 6.5, 0, Math.PI * 2);
+      crctx.fill();
+      crctx.fillStyle = 'rgba(15, 23, 42, 0.72)';
+      crctx.beginPath();
+      crctx.arc(cxp, cyp, 3.2, 0, Math.PI * 2);
+      crctx.fill();
+
+      for (let a = 0; a < 16; a++) {
+        const ang = (a / 16) * Math.PI * 2 + (cxp > 250 ? 0.14 : 0);
+        const len = 42 + ((a * 23) % 72);
+        crctx.strokeStyle = a % 2 === 0 ? 'rgba(224, 242, 254, 0.92)' : 'rgba(186, 230, 253, 0.65)';
+        crctx.lineWidth = a % 3 === 0 ? 2.2 : 1.2;
+        crctx.beginPath();
+        crctx.moveTo(cxp + Math.cos(ang) * 4, cyp + Math.sin(ang) * 4);
+        const mx = cxp + Math.cos(ang + 0.08) * (len * 0.55);
+        const my = cyp + Math.sin(ang + 0.08) * (len * 0.55);
+        crctx.lineTo(mx, my);
+        crctx.lineTo(cxp + Math.cos(ang - 0.06) * len, cyp + Math.sin(ang - 0.06) * len);
+        crctx.stroke();
+      }
+      for (const rr of [18, 36, 58]) {
+        crctx.strokeStyle = 'rgba(224, 242, 254, 0.68)';
+        crctx.lineWidth = 1.1;
+        crctx.beginPath();
+        crctx.arc(cxp, cyp, rr, 0.15, Math.PI * 1.9);
+        crctx.stroke();
+      }
+    }
+  }
+  const crackTex = new THREE.CanvasTexture(crackCanvas);
+  crackTex.colorSpace = THREE.SRGBColorSpace;
+  const crackOverlayGeo = new THREE.PlaneGeometry(isGarbageTruck ? 1.84 : 1.5, isGarbageTruck ? 0.64 : 0.45);
+  const crackOverlayMat = new THREE.MeshBasicMaterial({
+    map: crackTex,
+    transparent: true,
+    opacity: 0.94,
+    side: THREE.DoubleSide,
+    depthWrite: false,
+    polygonOffset: true,
+    polygonOffsetFactor: -1,
+    polygonOffsetUnits: -1,
+  });
+  const windshieldCrackOverlay = new THREE.Mesh(crackOverlayGeo, crackOverlayMat);
+  windshieldCrackOverlay.position.set(
+    0,
+    isGarbageTruck ? roofH - 0.41 : chassisY + 0.668,
+    isGarbageTruck ? 2.79 : 0.918,
+  );
+  windshieldCrackOverlay.rotation.x = isGarbageTruck ? -0.14 : -0.52;
+  windshieldCrackOverlay.visible = false;
+  car.add(windshieldCrackOverlay);
+  disposables.push(crackTex, crackOverlayGeo, crackOverlayMat);
+
   const sideWinGeo = isGarbageTruck
     ? new THREE.BoxGeometry(1.98, 0.56, 1.32)
     : new THREE.BoxGeometry(0.06, 0.42, variant === 'pickup' ? 0.95 : 1.66);
@@ -733,6 +820,18 @@ export function createDriveableVehicle(
   }
   car.add(sideWindows);
 
+  const sideCrackGeo = new THREE.PlaneGeometry(variant === 'pickup' ? 0.92 : 1.56, 0.4);
+  const sideWinCrackOverlay = new THREE.Mesh(sideCrackGeo, crackOverlayMat);
+  sideWinCrackOverlay.position.set(
+    isGarbageTruck ? -1.01 : -0.925,
+    isGarbageTruck ? roofH - 0.42 : chassisY + 0.62,
+    isGarbageTruck ? 1.82 : variant === 'pickup' ? 0.28 : -0.2,
+  );
+  sideWinCrackOverlay.rotation.y = -Math.PI / 2;
+  sideWinCrackOverlay.visible = false;
+  car.add(sideWinCrackOverlay);
+  disposables.push(sideCrackGeo);
+
   // Separate roll-down driver window pane (+X side) for intro animation
   const leftWinGeo = new THREE.BoxGeometry(0.06, 0.42, 0.74);
   const leftWindowPane = new THREE.Mesh(leftWinGeo, carGlassMat);
@@ -745,6 +844,91 @@ export function createDriveableVehicle(
   hood.position.set(0, isGarbageTruck ? chassisY + 0.45 : chassisY + 0.3, isGarbageTruck ? 2.15 : 1.44);
   hood.castShadow = true;
   if (!isGarbageTruck) car.add(hood);
+
+  // Detachable rear trunk / tailgate deck lid
+  const trunkGeo = new THREE.BoxGeometry(isGarbageTruck ? 1.98 : 1.72, 0.12, isGarbageTruck ? 0.92 : 1.02);
+  const trunkLid = new THREE.Mesh(trunkGeo, bodyMat);
+  trunkLid.position.set(
+    0,
+    isGarbageTruck ? chassisY + 0.92 : chassisY + 0.29,
+    isGarbageTruck ? -2.85 : -1.52,
+  );
+  trunkLid.castShadow = true;
+  car.add(trunkLid);
+  disposables.push(trunkGeo);
+
+  // Detachable front-side fender/quarter body panels
+  const panelGeo = new THREE.BoxGeometry(0.11, isGarbageTruck ? 0.78 : 0.46, 1.16);
+  const leftPanel = new THREE.Mesh(panelGeo, bodyMat);
+  leftPanel.position.set(isGarbageTruck ? 1.08 : 0.95, isGarbageTruck ? chassisY + 0.44 : chassisY + 0.08, isGarbageTruck ? 2.45 : 1.34);
+  leftPanel.castShadow = true;
+  const rightPanel = new THREE.Mesh(panelGeo, bodyMat);
+  rightPanel.position.set(isGarbageTruck ? -1.08 : -0.95, isGarbageTruck ? chassisY + 0.44 : chassisY + 0.08, isGarbageTruck ? 2.45 : 1.34);
+  rightPanel.castShadow = true;
+  car.add(leftPanel, rightPanel);
+  disposables.push(panelGeo);
+
+  // Procedural persistent metallic scratch & scrape decal texture
+  const scCanvas = document.createElement('canvas');
+  scCanvas.width = 512;
+  scCanvas.height = 128;
+  const sctx = scCanvas.getContext('2d');
+  if (sctx) {
+    sctx.clearRect(0, 0, 512, 128);
+    for (let k = 0; k < 28; k++) {
+      const y = 18 + Math.random() * 92;
+      const xStart = 12 + Math.random() * 140;
+      const len = 140 + Math.random() * 320;
+      sctx.strokeStyle =
+        k % 3 === 0
+          ? 'rgba(226, 232, 240, 0.88)'
+          : k % 3 === 1
+            ? 'rgba(100, 116, 139, 0.82)'
+            : 'rgba(15, 23, 42, 0.76)';
+      sctx.lineWidth = 1.5 + Math.random() * 3.2;
+      sctx.beginPath();
+      sctx.moveTo(xStart, y);
+      sctx.lineTo(Math.min(502, xStart + len * 0.5), y + (Math.random() - 0.5) * 14);
+      sctx.lineTo(Math.min(504, xStart + len), y + (Math.random() - 0.5) * 18);
+      sctx.stroke();
+    }
+  }
+  const scratchTex = new THREE.CanvasTexture(scCanvas);
+  scratchTex.colorSpace = THREE.SRGBColorSpace;
+  const scratchMat = new THREE.MeshBasicMaterial({
+    map: scratchTex,
+    transparent: true,
+    opacity: 0.95,
+    side: THREE.DoubleSide,
+    depthWrite: false,
+    polygonOffset: true,
+    polygonOffsetFactor: -1,
+    polygonOffsetUnits: -1,
+  });
+  const sideScratchGeo = new THREE.PlaneGeometry(chassisLen * 0.76, chassisH * 0.74);
+  const frontScratchGeo = new THREE.PlaneGeometry(chassisWidth * 0.82, chassisH * 0.62);
+
+  const leftScratchDecal = new THREE.Mesh(sideScratchGeo, scratchMat);
+  leftScratchDecal.position.set(chassisWidth * 0.5 + 0.06, chassisY + 0.06, 0.1);
+  leftScratchDecal.rotation.y = Math.PI / 2;
+  leftScratchDecal.visible = false;
+
+  const rightScratchDecal = new THREE.Mesh(sideScratchGeo, scratchMat);
+  rightScratchDecal.position.set(-chassisWidth * 0.5 - 0.06, chassisY + 0.06, 0.1);
+  rightScratchDecal.rotation.y = -Math.PI / 2;
+  rightScratchDecal.visible = false;
+
+  const frontScratchDecal = new THREE.Mesh(frontScratchGeo, scratchMat);
+  frontScratchDecal.position.set(0, chassisY + 0.08, chassisLen * 0.5 + 0.05);
+  frontScratchDecal.visible = false;
+
+  const rearScratchDecal = new THREE.Mesh(frontScratchGeo, scratchMat);
+  rearScratchDecal.position.set(0, chassisY + 0.08, -chassisLen * 0.5 - 0.05);
+  rearScratchDecal.rotation.y = Math.PI;
+  rearScratchDecal.visible = false;
+
+  car.add(leftScratchDecal, rightScratchDecal, frontScratchDecal, rearScratchDecal);
+  disposables.push(scratchTex, scratchMat, sideScratchGeo, frontScratchGeo);
 
   const bumperGeo = new THREE.BoxGeometry(isGarbageTruck ? 2.24 : 1.94, isGarbageTruck ? 0.34 : 0.24, 0.26);
   const frontBumper = new THREE.Mesh(bumperGeo, darkTrimMat);
@@ -925,6 +1109,10 @@ export function createDriveableVehicle(
     driverHead: dHead,
     beaconMesh,
     hood,
+    trunkLid,
+    roof,
+    leftPanel,
+    rightPanel,
     frontBumper,
     rearBumper,
     leftDoor,
@@ -932,13 +1120,30 @@ export function createDriveableVehicle(
     steeringWheel,
     driverHands,
     wheels,
+    bodyMat,
+    leftScratchDecal,
+    rightScratchDecal,
+    frontScratchDecal,
+    rearScratchDecal,
+    windshieldCrackOverlay,
+    sideWinCrackOverlay,
+    windshieldCracked: false,
     windshieldBroken: false,
+    sideWindowsCracked: false,
     sideWindowsBroken: false,
     hoodDetached: false,
+    trunkDetached: false,
+    roofDetached: false,
+    leftPanelDetached: false,
+    rightPanelDetached: false,
     frontBumperDetached: false,
     rearBumperDetached: false,
     leftDoorDetached: false,
     rightDoorDetached: false,
+    wallScrapeTimerLeft: 0,
+    wallScrapeTimerRight: 0,
+    exploded: false,
+    smokeTimer: 0,
     colliderIndex,
     locked,
     isNpcTraffic,

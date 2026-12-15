@@ -587,8 +587,19 @@ export const UI_STRINGS: Record<LanguageCode, UiStrings> = {
     mobileTrash: 'Load',
     updatesEntries: [
       {
-        version: 'v1.10',
+        version: 'v1.11',
         isLatest: true,
+        title: 'New Mode Realistic Vehicle Damage, Rollovers & Ejections',
+        items: [
+          'New Mode Exclusive: Grazing or scraping a wall throws sparks, leaves persistent scratch marks on the car, and detaches the impacted side panel or door on sustained contact.',
+          'Intro-Style Shattering Glass & Explosions: Car windshields and windows spiderweb-crack before shattering out completely, and heavily damaged cars smoke, spark, and can explode.',
+          'Hard-Brake Turn Rollover Sequence: Braking hard while turning sharply at speed triggers a multi-angle rollover where doors, panels, hood, trunk, and roof tear away—either exploding or cutting to a fixed camera as the overturned car slides toward the screen in sparks, revealing embedded glass shards and injuries before Wasted.',
+          'Windshield Ejection & Wall Impact Recoil: High-speed frontal crashes launch you through the windshield with blood splatter; colliding with a wall in Euphoria dynamically whips your spine and limbs opposite to the point of impact.',
+        ],
+      },
+      {
+        version: 'v1.10',
+        isLatest: false,
         title: 'New Mode Euphoria Ragdoll Physics Engine',
         items: [
           'New Mode Exclusive: Replaced pre-recorded ragdoll poses with real-time Euphoria-style physical, musculoskeletal spring-damper, and central nervous system simulations.',
@@ -1032,8 +1043,19 @@ export const UI_STRINGS: Record<LanguageCode, UiStrings> = {
     mobileTrash: 'Cargar',
     updatesEntries: [
       {
-        version: 'v1.10',
+        version: 'v1.11',
         isLatest: true,
+        title: 'Modo Nuevo: Daños Realistas en Coches, Vuelcos y Eyección',
+        items: [
+          'Exclusivo del Modo Nuevo: Rozar paredes genera chispas, deja arañazos visibles permanentes y hace caer el panel o la puerta afectada si el contacto continúa.',
+          'Cristales Agrietados y Explosiones: Los parabrisas muestran grietas estilo intro antes de estallar por completo, y los coches muy dañados echan humo y pueden explotar.',
+          'Vuelco al Frenar Fuerte Girando: Frenar bruscamente girando a alta velocidad activa un vuelco multicámara donde salen volando puertas, capó, maletero y techo; si no explota, la cámara se fija viendo deslizarse el coche volcado con chispas y al personaje herido con cristales clavados antes de Wasted.',
+          'Eyección por el Parabrisas: Los choques frontales graves expulsan al jugador con efecto de sangre; al chocar contra un muro, sus músculos y cuerpo reaccionan en dirección opuesta al impacto.',
+        ],
+      },
+      {
+        version: 'v1.10',
+        isLatest: false,
         title: 'Modo Nuevo: Motor Físico Euphoria Ragdoll',
         items: [
           'Exclusivo del Modo Nuevo: Reemplaza las animaciones pregrabadas por una simulación en tiempo real estilo Euphoria con física, muelles musculares y sistema nervioso central.',
@@ -1477,8 +1499,19 @@ export const UI_STRINGS: Record<LanguageCode, UiStrings> = {
     mobileTrash: 'Charger',
     updatesEntries: [
       {
-        version: 'v1.10',
+        version: 'v1.11',
         isLatest: true,
+        title: 'Mode Nouveau : Dégâts Véhicules, Tonneaux & Éjection',
+        items: [
+          'Exclusif au Mode Nouveau : Frotter un mur projette des étincelles, laisse des rayures persistantes et détache la porte ou l’aile en cas de contact prolongé.',
+          'Pare-Brise Fissuré & Explosions : Les vitres se fissurent façon intro avant d’éclater, et les voitures gravement endommagées fument et peuvent exploser.',
+          'Tonneaux au Freinage Brusque : Freiner fort en tournant déclenche un tonneau multi-angles éjectant portes, capot, coffre et toit — suivi soit d’une explosion, soit d’une caméra fixe filmant la carcasse glisser avec des étincelles puis le joueur ensanglanté criblé d’éclats de verre avant Wasted.',
+          'Éjection Pare-Brise & Réaction Murale : Un choc frontal violent vous éjecte dans une gerbe de sang ; percuter un mur fait réagir le corps et les muscles à l’opposé du point d’impact.',
+        ],
+      },
+      {
+        version: 'v1.10',
+        isLatest: false,
         title: 'Mode Nouveau : Moteur Physique Ragdoll Euphoria',
         items: [
           'Exclusif au Mode Nouveau : Remplace les poses préenregistrées par une simulation en temps réel de type Euphoria combinant physique, ressorts musculaires et système nerveux central.',
@@ -1920,8 +1953,19 @@ export const UI_STRINGS: Record<LanguageCode, UiStrings> = {
     mobileTrash: '回収',
     updatesEntries: [
       {
-        version: 'v1.10',
+        version: 'v1.11',
         isLatest: true,
+        title: '新モード：リアル車両損傷・横転・フロントガラス放出',
+        items: [
+          '新モード限定：壁に接近して接触すると火花が散り、車体に引っかき傷が残り、接触し続けるとドアや側面パネルが外れ落ちます。',
+          'ガラスひび割れ＆車両爆発：イントロ風の蜘蛛の巣状のひび割れ後にガラスが飛散し、大破した車は発煙して爆発することがあります。',
+          '急ブレーキ旋回で横転演出：高速走行中にハンドルを切りながら急ブレーキすると複数アングルで車が横転し、ドア・トランク・ボンネット・屋根が吹っ飛びます。爆発しない場合、固定カメラに向かって逆さまの車が火花を散らして滑り込み、ガラス片が刺さった負傷姿の後にWastedへ移行します。',
+          'フロントガラス放出＆壁反射：激しい正面衝突で血しぶきと共に車外へ放り出され、壁にぶつかると衝突点の反対側へ身体と筋肉がリアルに反応します。',
+        ],
+      },
+      {
+        version: 'v1.10',
+        isLatest: false,
         title: '新モード専用：Euphoria物理ラグドール導入',
         items: [
           '新モード限定：事前収録アニメーションではなく、物理演算・筋肉バネ・中枢神経反射をリアルタイム計算するEuphoria方式のラグドールを搭載。',

@@ -72,6 +72,7 @@ export interface AssassinRig {
     topHair: THREE.Mesh;
     textures: ProceduralTextureSet;
   };
+  crashInjuries: THREE.Group[];
   contactShadow: THREE.Mesh;
   disposables: Array<{ dispose: () => void }>;
 }
@@ -679,6 +680,46 @@ export function createAssassinRig(textures: ProceduralTextureSet): AssassinRig {
   torsoPivot.add(torsoFractureGlow);
   disposables.push(torsoFractureGeo);
 
+  // Crash injury overlay on torso (protruding glass shards + deep crimson lacerations, hidden by default)
+  const torsoInjuriesGroup = new THREE.Group();
+  torsoInjuriesGroup.visible = false;
+  const shardGlassGeo = new THREE.ConeGeometry(0.022, 0.075, 4);
+  const shardTinyGeo = new THREE.ConeGeometry(0.014, 0.048, 3);
+  const shardGlassMat = new THREE.MeshPhysicalMaterial({
+    color: 0xe0f2fe,
+    emissive: 0x38bdf8,
+    emissiveIntensity: 0.16,
+    roughness: 0.1,
+    metalness: 0.25,
+    transparent: true,
+    opacity: 0.86,
+  });
+  const lacerationMat = new THREE.MeshStandardMaterial({
+    color: 0x7f0909,
+    roughness: 0.2,
+    metalness: 0.18,
+  });
+  const torsoCutGeo = new THREE.SphereGeometry(0.042, 8, 8);
+  torsoCutGeo.scale(1.3, 0.55, 0.35);
+  const torsoInjuryPlacements: Array<[number, number, number, number, number, number]> = [
+    [0.06, 0.41, 0.145, 1.15, 0.15, -0.35],
+    [-0.08, 0.31, 0.15, 1.25, -0.22, 0.4],
+    [0.11, 0.48, 0.09, 0.85, 0.5, -0.5],
+    [-0.02, 0.22, 0.14, 1.35, 0.05, 0.2],
+    [-0.12, 0.45, 0.08, 0.9, -0.5, 0.45],
+  ];
+  for (const [px, py, pz, rx, ry, rz] of torsoInjuryPlacements) {
+    const cut = new THREE.Mesh(torsoCutGeo, lacerationMat);
+    cut.position.set(px, py, pz * 0.92);
+    torsoInjuriesGroup.add(cut);
+    const shard = new THREE.Mesh(shardGlassGeo, shardGlassMat);
+    shard.position.set(px, py, pz);
+    shard.rotation.set(rx, ry, rz);
+    torsoInjuriesGroup.add(shard);
+  }
+  torsoPivot.add(torsoInjuriesGroup);
+  disposables.push(shardGlassGeo, shardTinyGeo, shardGlassMat, lacerationMat, torsoCutGeo);
+
   // Articulated Anti-Clipping Coat Tails (anchored outside pelvis & legs with top/bottom hinge)
   const coatTails = new THREE.Group();
   coatTails.position.set(0, 0.04, -0.155);
@@ -818,6 +859,30 @@ export function createAssassinRig(textures: ProceduralTextureSet): AssassinRig {
   fedoraGroup.add(fedBrim, fedCrown, fedBand);
   fedoraGroup.visible = false;
   headPivot.add(fedoraGroup);
+
+  // Crash injury overlay on face/head (protruding windshield shards & bleeding lacerations, hidden by default)
+  const headInjuriesGroup = new THREE.Group();
+  headInjuriesGroup.visible = false;
+  const faceCutGeo = new THREE.SphereGeometry(0.022, 8, 8);
+  faceCutGeo.scale(1.4, 0.6, 0.4);
+  const headInjuryPlacements: Array<[number, number, number, number, number, number]> = [
+    [0.042, 0.165, 0.115, 1.2, 0.22, -0.3],
+    [-0.055, 0.145, 0.108, 1.25, -0.35, 0.25],
+    [0.012, 0.225, 0.105, 0.95, 0.1, -0.15],
+    [-0.028, 0.095, 0.108, 1.4, -0.15, 0.35],
+    [0.082, 0.185, 0.068, 1.1, 0.85, -0.2],
+  ];
+  for (const [px, py, pz, rx, ry, rz] of headInjuryPlacements) {
+    const fCut = new THREE.Mesh(faceCutGeo, lacerationMat);
+    fCut.position.set(px, py, pz * 0.94);
+    headInjuriesGroup.add(fCut);
+    const fShard = new THREE.Mesh(shardTinyGeo, shardGlassMat);
+    fShard.position.set(px, py, pz);
+    fShard.rotation.set(rx, ry, rz);
+    headInjuriesGroup.add(fShard);
+  }
+  headPivot.add(headInjuriesGroup);
+  disposables.push(faceCutGeo);
 
   const cyberVisor = new THREE.Group();
   const cyberFrameMat = new THREE.MeshStandardMaterial({
@@ -1321,9 +1386,16 @@ export function createAssassinRig(textures: ProceduralTextureSet): AssassinRig {
       topHair,
       textures,
     },
+    crashInjuries: [headInjuriesGroup, torsoInjuriesGroup],
     contactShadow,
     disposables,
   };
+}
+
+export function setAssassinCrashInjuries(rig: AssassinRig, visible: boolean) {
+  for (const g of rig.crashInjuries) {
+    g.visible = visible;
+  }
 }
 
 export function applyAssassinOutfit(rig: AssassinRig, outfit: OutfitId) {

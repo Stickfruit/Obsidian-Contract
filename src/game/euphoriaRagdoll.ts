@@ -28,6 +28,12 @@ export interface EuphoriaInitParams {
   startAirborne?: boolean;
 }
 
+export interface EuphoriaWallCollisionResult {
+  pen: number;
+  nx: number;
+  nz: number;
+}
+
 export interface EuphoriaState {
   phase: EuphoriaPhase;
   recoverIfAlive: boolean;
@@ -51,6 +57,9 @@ export interface EuphoriaState {
   seed: number;
   woundBias: NpcHitZone | null;
   severedArm: 'left' | 'right' | null;
+  wallRecoilTimer: number;
+  wallRecoilLocalFwd: number;
+  wallRecoilLocalRight: number;
   // Articulated musculoskeletal springs
   spineX: JointSpring;
   spineY: JointSpring;
@@ -179,6 +188,9 @@ export function createEuphoriaState(params: EuphoriaInitParams): EuphoriaState {
     seed,
     woundBias: params.woundBias ?? null,
     severedArm: params.severedArm ?? null,
+    wallRecoilTimer: 0,
+    wallRecoilLocalFwd: 0,
+    wallRecoilLocalRight: 0,
     spineX: makeJoint(0.04, -0.75, 0.95, -fwdDot * whiplash * 0.55),
     spineY: makeJoint(0, -0.75, 0.75, rightDot * whiplash * 0.45),
     spineZ: makeJoint(0, -0.58, 0.58, -rightDot * whiplash * 0.35),
@@ -241,6 +253,59 @@ export function applyEuphoriaImpulse(
   }
 }
 
+export function applyEuphoriaWallImpact(
+  state: EuphoriaState,
+  nx: number,
+  nz: number,
+  impactSpeed: number,
+  characterYaw: number,
+) {
+  // Wall normal (nx, nz) points OUT of the wall = the exact opposite direction of impact!
+  const recoilDir = new THREE.Vector3(nx, 0, nz);
+  if (recoilDir.lengthSq() > 0.0001) {
+    recoilDir.normalize();
+  }
+  const { fwdDot, rightDot } = computeLocalImpactAngles(
+    recoilDir,
+    characterYaw + state.yawDelta,
+  );
+  const mag = THREE.MathUtils.clamp(impactSpeed * 0.85, 2.2, 12.5);
+
+  // Trigger persistent CNS opposite-direction muscular shift
+  state.wallRecoilTimer = 0.65;
+  state.wallRecoilLocalFwd = fwdDot;
+  state.wallRecoilLocalRight = rightDot;
+
+  // Center-of-mass bounce & rotational whip away from wall contact point
+  state.angVelX += fwdDot * mag * 0.72;
+  state.angVelZ += -rightDot * mag * 0.88;
+  state.angVelY += rightDot * mag * 0.95 + state.seed * 1.8;
+
+  // Immediate muscular & spinal whiplash shifting opposite to point of impact:
+  // If wall pushes +fwd (struck back), arch spine/head forward; if -fwd (struck chest/face), snap backward.
+  // If wall pushes +right (struck left shoulder/ribs), bend right & throw arms right.
+  state.spineX.omega += fwdDot * mag * 1.15;
+  state.spineZ.omega += -rightDot * mag * 1.1;
+  state.spineY.omega += rightDot * mag * 0.95;
+  state.headX.omega += fwdDot * mag * 1.45;
+  state.headZ.omega += -rightDot * mag * 1.05;
+  state.neckY.omega += rightDot * mag * 1.1;
+
+  // Arms whip toward the opposite side of the impact point to counter-balance & peel off the wall
+  state.lArmX.omega += fwdDot * mag * 0.95 - mag * 0.4;
+  state.rArmX.omega += fwdDot * mag * 0.95 - mag * 0.4;
+  state.lArmZ.omega += rightDot * mag * 1.15;
+  state.rArmZ.omega += rightDot * mag * 1.15;
+  state.lElbow.omega -= mag * 0.55;
+  state.rElbow.omega -= mag * 0.55;
+  state.lLegX.omega += fwdDot * mag * 0.75;
+  state.rLegX.omega += fwdDot * mag * 0.75;
+  state.lLegZ.omega += rightDot * mag * 0.65;
+  state.rLegZ.omega += rightDot * mag * 0.65;
+  state.lKnee.omega += mag * 0.6;
+  state.rKnee.omega += mag * 0.6;
+}
+
 /**
  * Steps the full real-time physics, musculoskeletal spring-damper solver,
  * and central nervous system reflex layers.
@@ -251,7 +316,16 @@ export function stepEuphoriaSimulation(
   worldPos: THREE.Vector3,
   characterYaw: number,
   getGroundY: (x: number, z: number, curY?: number) => number,
-  resolveCollision: (pos: THREE.Vector3, radius: number) => number,
+  resolveCollision: (
+    pos: THREE.Vector3,
+    radius: number,
+  ) => number | EuphoriaWallCollisionResult,
+  onWallImpact?: (
+    worldPos: THREE.Vector3,
+    nx: number,
+    nz: number,
+    impactSpeed: number,
+  ) => void,
 ): boolean {
   const dtTotal = Math.min(0.05, Math.max(0.001, rawDt));
   const substeps = dtTotal > 0.02 ? 2 : 1;
@@ -259,6 +333,7 @@ export function stepEuphoriaSimulation(
 
   for (let s = 0; s < substeps; s++) {
     state.age += dt;
+    state.wallRecoilTimer = Math.max(0, state.wallRecoilTimer - dt);
     const floorY = getGroundY(worldPos.x, worldPos.z, worldPos.y);
     const localPelvisWorldY = worldPos.y + state.pelvisY;
     const tiltMag = Math.hypot(state.pitch, state.roll);
@@ -366,15 +441,34 @@ export function stepEuphoriaSimulation(
       worldPos.z += state.vel.z * dt;
       state.pelvisY += state.vel.y * dt;
 
-      // Wall impact deflection: inject real angular bounce if slammed into a building
-      const wallPen = resolveCollision(worldPos, 0.42);
-      if (wallPen > 0.02 && Math.hypot(state.vel.x, state.vel.z) > 1.4) {
-        state.vel.x *= -0.34;
-        state.vel.z *= -0.34;
-        state.angVelY += state.seed * 4.5;
-        state.angVelX += (Math.random() - 0.5) * 3.8;
-        state.spineX.omega -= 6.0;
-        state.headX.omega -= 7.5;
+      // Wall impact deflection: reflect velocity off wall normal and shift body/muscles opposite to impact point
+      const wallRes = resolveCollision(worldPos, 0.42);
+      const wallPen = typeof wallRes === 'number' ? wallRes : wallRes.pen;
+      if (wallPen > 0.015) {
+        const horizSpeed = Math.hypot(state.vel.x, state.vel.z);
+        if (typeof wallRes !== 'number' && (Math.abs(wallRes.nx) > 0.001 || Math.abs(wallRes.nz) > 0.001)) {
+          const nx = wallRes.nx;
+          const nz = wallRes.nz;
+          const vn = state.vel.x * nx + state.vel.z * nz;
+          if (vn < -1.1) {
+            const impactSpd = -vn;
+            const restitution = 0.44;
+            state.vel.x -= (1 + restitution) * vn * nx;
+            state.vel.z -= (1 + restitution) * vn * nz;
+            state.vel.x *= 0.84;
+            state.vel.z *= 0.84;
+            state.vel.y = Math.max(state.vel.y, Math.min(3.2, impactSpd * 0.24));
+            applyEuphoriaWallImpact(state, nx, nz, impactSpd, characterYaw);
+            onWallImpact?.(worldPos, nx, nz, impactSpd);
+          }
+        } else if (horizSpeed > 1.4) {
+          state.vel.x *= -0.38;
+          state.vel.z *= -0.38;
+          state.angVelY += state.seed * 4.5;
+          state.angVelX += (Math.random() - 0.5) * 3.8;
+          state.spineX.omega -= 6.0;
+          state.headX.omega -= 7.5;
+        }
       }
 
       // Gravity torque when body isn't resting flat on ground yet
@@ -660,6 +754,27 @@ export function stepEuphoriaSimulation(
       kArm = 5.5;
       kLeg = 5.5;
       dJoint = 9.0;
+    }
+
+    // Opposite-direction CNS muscular shift right after hitting a wall
+    if (state.wallRecoilTimer > 0) {
+      const rFactor = Math.min(1, state.wallRecoilTimer / 0.45) * Math.max(0.45, state.muscleGain);
+      const rFwd = state.wallRecoilLocalFwd;
+      const rRight = state.wallRecoilLocalRight;
+      tSpineX = THREE.MathUtils.clamp(tSpineX + rFwd * 0.62 * rFactor, -0.75, 0.92);
+      tSpineZ = THREE.MathUtils.clamp(tSpineZ - rRight * 0.55 * rFactor, -0.58, 0.58);
+      tSpineY = THREE.MathUtils.clamp(tSpineY + rRight * 0.52 * rFactor, -0.72, 0.72);
+      tHeadX = THREE.MathUtils.clamp(tHeadX + rFwd * 0.68 * rFactor, -0.8, 0.85);
+      tHeadZ = THREE.MathUtils.clamp(tHeadZ - rRight * 0.46 * rFactor, -0.55, 0.55);
+      tNeckY = THREE.MathUtils.clamp(tNeckY + rRight * 0.58 * rFactor, -0.92, 0.92);
+      tLArmX = THREE.MathUtils.clamp(tLArmX - 0.45 * rFactor + rFwd * 0.48 * rFactor, -2.5, 1.1);
+      tRArmX = THREE.MathUtils.clamp(tRArmX - 0.45 * rFactor + rFwd * 0.48 * rFactor, -2.5, 1.1);
+      tLArmZ = THREE.MathUtils.clamp(tLArmZ + rRight * 0.85 * rFactor, -0.2, 2.0);
+      tRArmZ = THREE.MathUtils.clamp(tRArmZ + rRight * 0.85 * rFactor, -2.0, 0.2);
+      tLKnee = THREE.MathUtils.clamp(tLKnee + 0.52 * rFactor, 0.05, 2.15);
+      tRKnee = THREE.MathUtils.clamp(tRKnee + 0.52 * rFactor, 0.05, 2.15);
+      kSpine = Math.max(kSpine, 48 * rFactor);
+      kArm = Math.max(kArm, 44 * rFactor);
     }
 
     // Integrate all 18 musculoskeletal springs

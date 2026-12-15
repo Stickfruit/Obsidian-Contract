@@ -45,6 +45,7 @@ import {
   createNpcRig,
   createSeveredHeadWithSpineRig,
   createSeveredNpcArmDebris,
+  setAssassinCrashInjuries,
   setAssassinWeaponVisual,
   updateClothPhysics,
   type AssassinRig,
@@ -81,6 +82,7 @@ import {
   createEuphoriaState,
   stepEuphoriaSimulation,
   type EuphoriaState,
+  type EuphoriaWallCollisionResult,
 } from './euphoriaRagdoll';
 
 interface NpcEntity {
@@ -635,6 +637,28 @@ export class AssassinEngine {
   private playerLastHitVel = new THREE.Vector3();
   private playerLastHitHeight = 1.2;
   private fallEuphoriaPhase2Init = false;
+
+  // New-mode car rollover, scrape, and ejection state
+  private rolloverCar: DriveableVehicleSpec | null = null;
+  private rolloverDir = 1;
+  private rolloverForwardYaw = 0;
+  private rolloverStartPos = new THREE.Vector3();
+  private rolloverWillExplode = false;
+  private rolloverExploded = false;
+  private rolloverGlassShattered = false;
+  private rolloverGlassBlown = false;
+  private rolloverDoorsOff = false;
+  private rolloverHoodOff = false;
+  private rolloverTrunkOff = false;
+  private rolloverRoofOff = false;
+  private rolloverFixedCamPos = new THREE.Vector3();
+  private rolloverFixedCamLocked = false;
+  private rolloverSlideStartPos = new THREE.Vector3();
+  private rolloverInjuriesShown = false;
+  private rolloverScrapeCooldown = 0;
+  private rolloverBrakeTurnHold = 0;
+  private pendingWastedAfterEjection = false;
+  private ejectedFlightTimer = 0;
 
   private limbs: LimbMap = createDefaultLimbs();
   private isRegenerating = false;
@@ -1204,6 +1228,13 @@ export class AssassinEngine {
     this.playerLastHitVel.set(0, 0, 0);
     this.playerLastHitHeight = 1.2;
     this.fallEuphoriaPhase2Init = false;
+    this.rolloverCar = null;
+    this.rolloverBrakeTurnHold = 0;
+    this.rolloverScrapeCooldown = 0;
+    this.rolloverFixedCamLocked = false;
+    this.pendingWastedAfterEjection = false;
+    this.ejectedFlightTimer = 0;
+    setAssassinCrashInjuries(this.assassin, false);
 
     this.rebuildWorld(mapId);
     if (mapId === 'prison') {
@@ -1665,6 +1696,13 @@ export class AssassinEngine {
       this.playerLastHitVel.set(0, 0, 0);
       this.playerLastHitHeight = 1.2;
       this.fallEuphoriaPhase2Init = false;
+      this.rolloverCar = null;
+      this.rolloverBrakeTurnHold = 0;
+      this.rolloverScrapeCooldown = 0;
+      this.rolloverFixedCamLocked = false;
+      this.pendingWastedAfterEjection = false;
+      this.ejectedFlightTimer = 0;
+      setAssassinCrashInjuries(this.assassin, false);
 
       this.limbs = createDefaultLimbs();
       this.isRegenerating = false;
@@ -3078,6 +3116,118 @@ export class AssassinEngine {
     }
   }
 
+  private spawnScorchDecal(x: number, y: number, z: number, radius: number) {
+    if (this.decals.length >= 96) {
+      const oldest = this.decals.shift();
+      if (oldest) {
+        this.scene.remove(oldest);
+        oldest.geometry.dispose();
+        (oldest.material as THREE.Material).dispose();
+      }
+    }
+    const geo = new THREE.CircleGeometry(radius, 20);
+    geo.rotateX(-Math.PI / 2);
+    const mat = new THREE.MeshStandardMaterial({
+      color: 0x111113,
+      roughness: 0.95,
+      metalness: 0.05,
+      transparent: true,
+      opacity: 0.88,
+      depthWrite: false,
+    });
+    const m = new THREE.Mesh(geo, mat);
+    m.position.set(x, y + 0.03, z);
+    this.scene.add(m);
+    this.decals.push(m);
+  }
+
+  private triggerCarExplosion(
+    car: DriveableVehicleSpec,
+    killDriverIfInside = false,
+  ) {
+    if (car.exploded) return;
+    car.exploded = true;
+    car.health = 0;
+    car.speed = 0;
+
+    car.bodyMat.color.setHex(0x18181b);
+    car.bodyMat.roughness = 0.94;
+    car.bodyMat.metalness = 0.2;
+
+    if (!car.windshieldBroken) {
+      car.windshieldBroken = true;
+      car.windshield.visible = false;
+      car.windshieldCrackOverlay.visible = false;
+    }
+    if (!car.sideWindowsBroken) {
+      car.sideWindowsBroken = true;
+      car.sideWindows.visible = false;
+      car.sideWinCrackOverlay.visible = false;
+    }
+
+    const partsToDetach: Array<[boolean, THREE.Mesh, () => void]> = [
+      [car.frontBumperDetached, car.frontBumper, () => (car.frontBumperDetached = true)],
+      [car.rearBumperDetached, car.rearBumper, () => (car.rearBumperDetached = true)],
+      [car.hoodDetached, car.hood, () => (car.hoodDetached = true)],
+      [car.trunkDetached, car.trunkLid, () => (car.trunkDetached = true)],
+      [car.leftPanelDetached, car.leftPanel, () => (car.leftPanelDetached = true)],
+      [car.rightPanelDetached, car.rightPanel, () => (car.rightPanelDetached = true)],
+      [car.leftDoorDetached, car.leftDoor, () => (car.leftDoorDetached = true)],
+      [car.rightDoorDetached, car.rightDoor, () => (car.rightDoorDetached = true)],
+      [car.roofDetached, car.roof, () => (car.roofDetached = true)],
+    ];
+    for (const [already, mesh, mark] of partsToDetach) {
+      if (!already && mesh.parent) {
+        mark();
+        this.detachCarPart(car, mesh, 1.9);
+      }
+    }
+
+    this.sound.playCarExplosion();
+    const origin = car.position.clone().add(new THREE.Vector3(0, 0.9, 0));
+    this.spawnBurst(origin, 0xf97316, 48, 9.5);
+    this.spawnBurst(origin, 0xfef08a, 36, 11.0);
+    this.spawnBurst(origin.clone().add(new THREE.Vector3(0, 0.5, 0)), 0x27272a, 42, 6.5);
+    const groundY = this.getGroundHeightAt(car.position.x, car.position.z, car.position.y);
+    this.spawnScorchDecal(car.position.x, groundY, car.position.z, 3.6);
+
+    // Blast shockwave onto nearby NPCs
+    for (const npc of this.npcs) {
+      if (npc.disposed) continue;
+      const dist = npc.position.distanceTo(car.position);
+      if (dist < 8.5) {
+        const blastDir = npc.position.clone().sub(car.position).setY(0);
+        if (blastDir.lengthSq() < 0.01) blastDir.set(1, 0, 0);
+        blastDir.normalize();
+        const blastPower = Math.max(4, (1 - dist / 8.5) * 14);
+        if (npc.alertState === 'eliminated' && npc.euphoria) {
+          applyEuphoriaImpulse(
+            npc.euphoria,
+            new THREE.Vector3(blastDir.x * blastPower, 4.8, blastDir.z * blastPower),
+            0.7,
+            npc.yaw,
+          );
+        } else if (npc.alertState !== 'eliminated') {
+          this.damageNpc(npc, (1 - dist / 8.5) * 120, true, blastDir, 'firearm', 'torso', blastPower);
+        }
+      }
+    }
+
+    if (killDriverIfInside || this.activeVehicle === car) {
+      if (this.activeVehicle === car) {
+        car.speed = 6.5;
+      }
+      this.playerLastHitVel.set(
+        (Math.random() - 0.5) * 8.5,
+        6.5,
+        (Math.random() - 0.5) * 8.5,
+      );
+      this.playerLastHitHeight = 1.05;
+      setAssassinCrashInjuries(this.assassin, true);
+      this.triggerWasted('crash');
+    }
+  }
+
   private damageVehicleAt(
     car: DriveableVehicleSpec,
     impactSpeed: number,
@@ -3086,21 +3236,89 @@ export class AssassinEngine {
     car.health -= impactSpeed * 2.5;
     this.sound.playMetalCrash(Math.min(1.3, impactSpeed / 14));
 
-    if (!car.windshieldBroken && (hitSpot === 'glass' || impactSpeed > 8)) {
-      car.windshieldBroken = true;
-      car.windshield.visible = false;
-      const wp = new THREE.Vector3();
-      car.windshield.getWorldPosition(wp);
-      this.sound.playGlassShatter();
-      this.spawnBurst(wp, 0xbae6fd, 22, 4.0);
-    }
+    const newModeActive = this.realismMode === 'new' && this.phase === 'playing';
 
-    if (!car.sideWindowsBroken && (hitSpot === 'glass' || impactSpeed > 13)) {
-      car.sideWindowsBroken = true;
-      car.sideWindows.visible = false;
-      const wp = new THREE.Vector3();
-      car.sideWindows.getWorldPosition(wp);
-      this.spawnBurst(wp, 0xbae6fd, 18, 3.6);
+    if (newModeActive) {
+      // Intro-style spiderweb crack overlay on first impact, then full glass blowout on harder/second hit
+      if (!car.windshieldBroken && (hitSpot === 'glass' || impactSpeed > 5.0)) {
+        const wp = new THREE.Vector3();
+        car.windshield.getWorldPosition(wp);
+        if (!car.windshieldCracked && impactSpeed < 14.5 && hitSpot !== 'glass') {
+          car.windshieldCracked = true;
+          car.windshield.visible = true;
+          car.windshieldCrackOverlay.visible = true;
+          this.sound.playGlassShatter();
+          this.spawnBurst(wp, 0xe0f2fe, 12, 2.4);
+        } else {
+          car.windshieldBroken = true;
+          car.windshield.visible = false;
+          car.windshieldCrackOverlay.visible = false;
+          this.sound.playGlassShatter();
+          this.spawnBurst(wp, 0xbae6fd, 24, 4.4);
+        }
+      }
+
+      if (!car.sideWindowsBroken && (hitSpot === 'glass' || hitSpot === 'side' || impactSpeed > 8.5)) {
+        const wp = new THREE.Vector3();
+        car.sideWindows.getWorldPosition(wp);
+        if (!car.sideWindowsCracked && impactSpeed < 15.5) {
+          car.sideWindowsCracked = true;
+          car.sideWindows.visible = true;
+          car.sideWinCrackOverlay.visible = true;
+          this.sound.playGlassShatter();
+          this.spawnBurst(wp, 0xe0f2fe, 10, 2.2);
+        } else {
+          car.sideWindowsBroken = true;
+          car.sideWindows.visible = false;
+          car.sideWinCrackOverlay.visible = false;
+          this.spawnBurst(wp, 0xbae6fd, 18, 3.8);
+        }
+      }
+
+      if (hitSpot === 'front' && impactSpeed > 4.2) car.frontScratchDecal.visible = true;
+      if (hitSpot === 'rear' && impactSpeed > 4.2) car.rearScratchDecal.visible = true;
+      if (hitSpot === 'side' && impactSpeed > 4.0) {
+        car.leftScratchDecal.visible = true;
+        car.rightScratchDecal.visible = true;
+      }
+
+      if (!car.rearBumperDetached && hitSpot === 'rear' && impactSpeed > 6.5) {
+        car.rearBumperDetached = true;
+        this.detachCarPart(car, car.rearBumper, 1.0);
+      }
+      if (!car.trunkDetached && hitSpot === 'rear' && impactSpeed > 11.5) {
+        car.trunkDetached = true;
+        this.detachCarPart(car, car.trunkLid, 1.2);
+      }
+      if (!car.leftPanelDetached && impactSpeed > 12.0 && (hitSpot === 'front' || hitSpot === 'side')) {
+        car.leftPanelDetached = true;
+        this.detachCarPart(car, car.leftPanel, 1.05);
+      }
+      if (!car.rightPanelDetached && impactSpeed > 13.5 && (hitSpot === 'front' || hitSpot === 'side')) {
+        car.rightPanelDetached = true;
+        this.detachCarPart(car, car.rightPanel, 1.05);
+      }
+      if (!car.roofDetached && impactSpeed > 19.5) {
+        car.roofDetached = true;
+        this.detachCarPart(car, car.roof, 1.35);
+      }
+    } else {
+      if (!car.windshieldBroken && (hitSpot === 'glass' || impactSpeed > 8)) {
+        car.windshieldBroken = true;
+        car.windshield.visible = false;
+        const wp = new THREE.Vector3();
+        car.windshield.getWorldPosition(wp);
+        this.sound.playGlassShatter();
+        this.spawnBurst(wp, 0xbae6fd, 22, 4.0);
+      }
+
+      if (!car.sideWindowsBroken && (hitSpot === 'glass' || impactSpeed > 13)) {
+        car.sideWindowsBroken = true;
+        car.sideWindows.visible = false;
+        const wp = new THREE.Vector3();
+        car.sideWindows.getWorldPosition(wp);
+        this.spawnBurst(wp, 0xbae6fd, 18, 3.6);
+      }
     }
 
     if (!car.frontBumperDetached && hitSpot !== 'rear' && impactSpeed > 7) {
@@ -3111,7 +3329,7 @@ export class AssassinEngine {
       car.rearBumperDetached = true;
       this.detachCarPart(car, car.rearBumper, 1.0);
     }
-    if (!car.hoodDetached && impactSpeed > 11) {
+    if (!car.hoodDetached && impactSpeed > 11 && car.hood.parent) {
       car.hoodDetached = true;
       this.detachCarPart(car, car.hood, 1.2);
     }
@@ -3122,6 +3340,15 @@ export class AssassinEngine {
     if (!car.rightDoorDetached && impactSpeed > 17) {
       car.rightDoorDetached = true;
       this.detachCarPart(car, car.rightDoor, 1.1);
+    }
+
+    if (
+      newModeActive &&
+      car.health <= 0 &&
+      !car.exploded &&
+      (impactSpeed > 9 || Math.random() < 0.45)
+    ) {
+      this.triggerCarExplosion(car, this.activeVehicle === car);
     }
   }
 
@@ -5579,14 +5806,32 @@ export class AssassinEngine {
     return true;
   }
 
-  private resolveCircleCollisions(pos: THREE.Vector3, radius: number): number {
+  private resolveCircleCollisionsWithNormal(
+    pos: THREE.Vector3,
+    radius: number,
+  ): EuphoriaWallCollisionResult {
     let maxPen = 0;
+    let sumNx = 0;
+    let sumNz = 0;
     const prevX = pos.x;
     const prevZ = pos.z;
 
     pos.x = THREE.MathUtils.clamp(pos.x, this.mapBounds.minX, this.mapBounds.maxX);
     pos.z = THREE.MathUtils.clamp(pos.z, this.mapBounds.minZ, this.mapBounds.maxZ);
-    if (pos.x !== prevX || pos.z !== prevZ) maxPen = 0.25;
+    if (pos.x < prevX) {
+      maxPen = Math.max(maxPen, prevX - pos.x);
+      sumNx -= 1;
+    } else if (pos.x > prevX) {
+      maxPen = Math.max(maxPen, pos.x - prevX);
+      sumNx += 1;
+    }
+    if (pos.z < prevZ) {
+      maxPen = Math.max(maxPen, prevZ - pos.z);
+      sumNz -= 1;
+    } else if (pos.z > prevZ) {
+      maxPen = Math.max(maxPen, pos.z - prevZ);
+      sumNz += 1;
+    }
 
     for (const c of this.colliders) {
       const minY = c.minY ?? 0;
@@ -5603,9 +5848,13 @@ export class AssassinEngine {
         const dist = Math.sqrt(distSq);
         if (dist > 0.0001) {
           const push = radius - dist;
+          const nux = dx / dist;
+          const nuz = dz / dist;
           maxPen = Math.max(maxPen, push);
-          pos.x += (dx / dist) * push;
-          pos.z += (dz / dist) * push;
+          pos.x += nux * push;
+          pos.z += nuz * push;
+          sumNx += nux * push;
+          sumNz += nuz * push;
         } else {
           const penL = Math.abs(pos.x - c.minX);
           const penR = Math.abs(c.maxX - pos.x);
@@ -5613,14 +5862,62 @@ export class AssassinEngine {
           const penB = Math.abs(c.maxZ - pos.z);
           const m = Math.min(penL, penR, penT, penB);
           maxPen = Math.max(maxPen, m);
-          if (m === penL) pos.x = c.minX - radius;
-          else if (m === penR) pos.x = c.maxX + radius;
-          else if (m === penT) pos.z = c.minZ - radius;
-          else pos.z = c.maxZ + radius;
+          if (m === penL) {
+            pos.x = c.minX - radius;
+            sumNx -= 1;
+          } else if (m === penR) {
+            pos.x = c.maxX + radius;
+            sumNx += 1;
+          } else if (m === penT) {
+            pos.z = c.minZ - radius;
+            sumNz -= 1;
+          } else {
+            pos.z = c.maxZ + radius;
+            sumNz += 1;
+          }
         }
       }
     }
-    return maxPen;
+
+    const len = Math.hypot(sumNx, sumNz);
+    return {
+      pen: maxPen,
+      nx: len > 0.0001 ? sumNx / len : 0,
+      nz: len > 0.0001 ? sumNz / len : 0,
+    };
+  }
+
+  private resolveCircleCollisions(pos: THREE.Vector3, radius: number): number {
+    return this.resolveCircleCollisionsWithNormal(pos, radius).pen;
+  }
+
+  private handleEuphoriaWallImpact(
+    worldPos: THREE.Vector3,
+    nx: number,
+    nz: number,
+    impactSpeed: number,
+    heavyBlood: boolean,
+  ) {
+    if (impactSpeed < 2.2) return;
+    const hitPt = new THREE.Vector3(
+      worldPos.x - nx * 0.25,
+      worldPos.y + 0.92,
+      worldPos.z - nz * 0.25,
+    );
+    if (heavyBlood || impactSpeed > 4.6) {
+      this.sound.playBodySplatGore();
+      this.spawnBurst(hitPt, 0x991b1b, 26, 4.4);
+      this.spawnBurst(hitPt, 0xdc2626, 14, 3.2);
+      const floorY = this.getGroundHeightAt(worldPos.x, worldPos.z, worldPos.y);
+      this.spawnBloodPoolDecal(
+        worldPos.x - nx * 0.2,
+        floorY,
+        worldPos.z - nz * 0.2,
+        0.72,
+      );
+    } else {
+      this.sound.playPunchImpact();
+    }
   }
 
   private updateDynamicLights() {
@@ -5757,7 +6054,9 @@ export class AssassinEngine {
             );
       if (this.playerEuphoria) {
         this.playerEuphoria.recoverIfAlive = false;
-        applyEuphoriaImpulse(this.playerEuphoria, worldVel, this.playerLastHitHeight, this.playerYaw);
+        if (!this.rolloverInjuriesShown) {
+          applyEuphoriaImpulse(this.playerEuphoria, worldVel, this.playerLastHitHeight, this.playerYaw);
+        }
       } else {
         this.playerEuphoria = createEuphoriaState({
           worldVel,
@@ -5765,8 +6064,16 @@ export class AssassinEngine {
           hitHeight: this.playerLastHitHeight,
           characterYaw: this.playerYaw,
           recoverIfAlive: false,
-          startAirborne: worldVel.y > 1.2,
+          startAirborne: worldVel.y > 1.2 && !this.rolloverInjuriesShown,
         });
+        if (this.rolloverInjuriesShown) {
+          this.playerEuphoria.phase = 'impact_writhe';
+          this.playerEuphoria.pitch = -1.42;
+          this.playerEuphoria.pelvisY = 0.24;
+          this.playerEuphoria.woundBias = 'torso';
+          this.playerEuphoria.consciousness = 0.45;
+          this.rolloverInjuriesShown = false;
+        }
       }
     }
 
@@ -6366,7 +6673,8 @@ export class AssassinEngine {
           this.playerPos,
           this.playerYaw,
           (x, z, y) => this.getGroundHeightAt(x, z, y),
-          (pos, r) => this.resolveCircleCollisions(pos, r),
+          (pos, r) => this.resolveCircleCollisionsWithNormal(pos, r),
+          (wp, nx, nz, spd) => this.handleEuphoriaWallImpact(wp, nx, nz, spd, true),
         );
         applyEuphoriaToAssassinRig(this.assassin, this.playerEuphoria);
         updateClothPhysics(
@@ -6590,6 +6898,17 @@ export class AssassinEngine {
         const found = this.npcs.find((n) => n.id === npcId);
         return found ? found.position : null;
       });
+      this.snapshotTimer += rawDt;
+      if (this.snapshotTimer >= 0.08) {
+        this.snapshotTimer = 0;
+        this.emitSnapshot();
+      }
+      return;
+    }
+
+    if (this.activeCinematic === 'car_rollover') {
+      this.updateCarRolloverCinematic(rawDt);
+      this.updateDynamicLights();
       this.snapshotTimer += rawDt;
       if (this.snapshotTimer >= 0.08) {
         this.snapshotTimer = 0;
@@ -7777,6 +8096,8 @@ export class AssassinEngine {
     const car = this.activeVehicle;
     if (!car) return;
 
+    this.rolloverScrapeCooldown = Math.max(0, this.rolloverScrapeCooldown - dt);
+
     const kbThrottle =
       (this.keys.has('KeyW') || this.keys.has('ArrowUp') ? 1 : 0) -
       (this.keys.has('KeyS') || this.keys.has('ArrowDown') ? 1 : 0);
@@ -7790,6 +8111,22 @@ export class AssassinEngine {
       (this.keys.has('KeyD') || this.keys.has('ArrowRight') ? 1 : 0);
     const steerInput = THREE.MathUtils.clamp(kbSteer + this.virtualSteer, -1, 1);
     const handbrake = this.keys.has('Space') || this.virtualHandbrake;
+
+    // NEW MODE ONLY: Hard-braking while turning sharply at speed triggers dramatic multi-angle car rollover!
+    if (this.realismMode === 'new' && !car.exploded) {
+      const hardBraking = (throttle < -0.35 && car.speed > 4) || handbrake;
+      const sharpTurning = Math.abs(steerInput) >= 0.65;
+      if (car.speed >= 13.5 && hardBraking && sharpTurning) {
+        this.rolloverBrakeTurnHold += dt;
+        if (this.rolloverBrakeTurnHold >= 0.08) {
+          this.rolloverBrakeTurnHold = 0;
+          this.startCarRolloverCinematic(car, Math.sign(steerInput) || 1);
+          return;
+        }
+      } else {
+        this.rolloverBrakeTurnHold = Math.max(0, this.rolloverBrakeTurnHold - dt * 2.5);
+      }
+    }
 
     if (throttle > 0) {
       car.speed = Math.min(car.maxSpeed, car.speed + car.accel * throttle * dt);
@@ -7868,6 +8205,7 @@ export class AssassinEngine {
         });
         this.spawnBurst(new THREE.Vector3(pole.x, 4.5, pole.z), 0x38bdf8, 20, 5.0);
         this.damageVehicleAt(car, impactSpeed * 0.7, 'front');
+        if (car.exploded) return;
         car.speed *= 0.72;
       }
     }
@@ -7909,18 +8247,226 @@ export class AssassinEngine {
       }
     }
 
-    // 4. Solid building / barrier / parked car collision -> part damage or high-speed WASTED crash!
-    const pen = this.resolveCircleCollisions(car.position, 1.45);
-    if (pen > 0.04 && impactSpeed > 5.5) {
-      this.damageVehicleAt(car, impactSpeed, car.speed < 0 ? 'rear' : 'front');
-      if (impactSpeed >= 21.5) {
-        car.speed = 0;
-        this.triggerWasted('crash');
-        return;
-      } else if (impactSpeed >= 13.5) {
-        this.onPlayerHit(Math.round(impactSpeed * 1.8));
+    // 4. Solid building / barrier / parked car collision -> New mode wall sparks, scratches, panel drops & ejection vs Classic mode
+    if (this.realismMode === 'new') {
+      // Side-wall proximity & scrape check (left = +X local, right = -X local)
+      const cosY = Math.cos(car.yaw);
+      const sinY = Math.sin(car.yaw);
+      let leftWallHit = false;
+      let rightWallHit = false;
+      let leftContactPt: THREE.Vector3 | null = null;
+      let rightContactPt: THREE.Vector3 | null = null;
+
+      if (impactSpeed > 1.6) {
+        const halfW = car.variant === 'garbage_truck' ? 1.15 : 1.02;
+        const sampleZ = [-1.05, 0.05, 1.12];
+        for (const sideSign of [1, -1] as const) {
+          const lx = sideSign * halfW;
+          for (const lz of sampleZ) {
+            const wx = car.position.x + lx * cosY + lz * sinY;
+            const wz = car.position.z - lx * sinY + lz * cosY;
+            for (let ci = 0; ci < this.colliders.length; ci++) {
+              if (ci === car.colliderIndex) continue;
+              const c = this.colliders[ci];
+              const minY = c.minY ?? 0;
+              if (c.height < 1.2) continue;
+              if (car.position.y + 1.5 < minY || car.position.y >= c.height - 0.15) continue;
+              const cx = THREE.MathUtils.clamp(wx, c.minX, c.maxX);
+              const cz = THREE.MathUtils.clamp(wz, c.minZ, c.maxZ);
+              const dx = wx - cx;
+              const dz = wz - cz;
+              if (dx * dx + dz * dz < 0.24 * 0.24) {
+                if (sideSign > 0) {
+                  leftWallHit = true;
+                  leftContactPt = new THREE.Vector3(cx, car.position.y + 0.78, cz);
+                } else {
+                  rightWallHit = true;
+                  rightContactPt = new THREE.Vector3(cx, car.position.y + 0.78, cz);
+                }
+                break;
+              }
+            }
+            if ((sideSign > 0 && leftWallHit) || (sideSign < 0 && rightWallHit)) break;
+          }
+        }
       }
-      car.speed *= -0.22;
+
+      const colRes = this.resolveCircleCollisionsWithNormal(car.position, 1.45);
+      const hasNormal = Math.abs(colRes.nx) > 0.001 || Math.abs(colRes.nz) > 0.001;
+      const leftDot = cosY * colRes.nx - sinY * colRes.nz;
+
+      if (colRes.pen > 0.008 && hasNormal && impactSpeed > 1.6) {
+        if (leftDot < -0.22) {
+          leftWallHit = true;
+          if (!leftContactPt) {
+            leftContactPt = new THREE.Vector3(
+              car.position.x + cosY * 1.0,
+              car.position.y + 0.78,
+              car.position.z - sinY * 1.0,
+            );
+          }
+        } else if (leftDot > 0.22) {
+          rightWallHit = true;
+          if (!rightContactPt) {
+            rightContactPt = new THREE.Vector3(
+              car.position.x - cosY * 1.0,
+              car.position.y + 0.78,
+              car.position.z + sinY * 1.0,
+            );
+          }
+        }
+      }
+
+      if ((leftWallHit || rightWallHit) && impactSpeed > 1.8) {
+        car.speed *= Math.exp(-1.35 * dt);
+        if (this.rolloverScrapeCooldown <= 0) {
+          this.rolloverScrapeCooldown = 0.1;
+          this.sound.playCarScrapeSparks();
+        }
+        if (leftWallHit && leftContactPt) {
+          car.leftScratchDecal.visible = true;
+          car.wallScrapeTimerLeft += dt;
+          this.spawnBurst(
+            leftContactPt,
+            Math.random() < 0.6 ? 0xfbbf24 : 0xf97316,
+            8,
+            4.2,
+          );
+          if (car.wallScrapeTimerLeft >= 0.28 && !car.leftPanelDetached && car.leftPanel.parent) {
+            car.leftPanelDetached = true;
+            this.detachCarPart(car, car.leftPanel, 1.15);
+            this.sound.playMetalCrash(0.62);
+          }
+          if (car.wallScrapeTimerLeft >= 0.68 && !car.leftDoorDetached && car.leftDoor.parent) {
+            car.leftDoorDetached = true;
+            this.detachCarPart(car, car.leftDoor, 1.2);
+            this.sound.playMetalCrash(0.75);
+          }
+        }
+        if (rightWallHit && rightContactPt) {
+          car.rightScratchDecal.visible = true;
+          car.wallScrapeTimerRight += dt;
+          this.spawnBurst(
+            rightContactPt,
+            Math.random() < 0.6 ? 0xfbbf24 : 0xf97316,
+            8,
+            4.2,
+          );
+          if (car.wallScrapeTimerRight >= 0.28 && !car.rightPanelDetached && car.rightPanel.parent) {
+            car.rightPanelDetached = true;
+            this.detachCarPart(car, car.rightPanel, 1.15);
+            this.sound.playMetalCrash(0.62);
+          }
+          if (car.wallScrapeTimerRight >= 0.68 && !car.rightDoorDetached && car.rightDoor.parent) {
+            car.rightDoorDetached = true;
+            this.detachCarPart(car, car.rightDoor, 1.2);
+            this.sound.playMetalCrash(0.75);
+          }
+        }
+      }
+
+      if (colRes.pen > 0.03) {
+        const velDotN = hasNormal
+          ? (fwdX * colRes.nx + fwdZ * colRes.nz) * car.speed
+          : -impactSpeed;
+        const wallHitSpeed = Math.max(0, -velDotN);
+        if (wallHitSpeed > 5.5) {
+          const hitSpot: 'front' | 'rear' | 'side' =
+            car.speed < 0 ? 'rear' : Math.abs(leftDot) > 0.65 ? 'side' : 'front';
+          this.damageVehicleAt(car, wallHitSpeed, hitSpot);
+          if (car.exploded) return;
+
+          // High-speed frontal crash -> eject player through windshield with blood effect & wall muscle response!
+          if (car.speed > 0 && wallHitSpeed >= 15.5) {
+            if (!car.windshieldBroken) {
+              car.windshieldBroken = true;
+              car.windshield.visible = false;
+              car.windshieldCrackOverlay.visible = false;
+              this.sound.playGlassShatter();
+            }
+            const wsPt = new THREE.Vector3(
+              car.position.x + fwdX * 1.15,
+              car.position.y + 1.18,
+              car.position.z + fwdZ * 1.15,
+            );
+            this.spawnBurst(wsPt, 0x991b1b, 30, 5.2);
+            this.spawnBurst(wsPt, 0xbae6fd, 24, 5.6);
+            this.sound.playBodySplatGore();
+
+            car.speed *= -0.14;
+            car.root.position.copy(car.position);
+            car.root.rotation.y = car.yaw;
+            this.activeVehicle = null;
+
+            const groundEject = this.getGroundHeightAt(car.position.x, car.position.z, car.position.y);
+            this.playerPos.set(
+              car.position.x + fwdX * 1.48,
+              groundEject + 0.32,
+              car.position.z + fwdZ * 1.48,
+            );
+            this.playerYaw = car.yaw;
+            this.assassin.root.visible = true;
+            this.assassin.root.position.copy(this.playerPos);
+            this.assassin.root.rotation.set(0, this.playerYaw, 0);
+            setAssassinCrashInjuries(this.assassin, true);
+
+            const ejectSpd = Math.min(26, wallHitSpeed * 0.96);
+            const ejectVel = new THREE.Vector3(fwdX * ejectSpd, 4.4, fwdZ * ejectSpd);
+            const fatalCrash = wallHitSpeed >= 21.5 || this.health <= wallHitSpeed * 1.6;
+            this.onPlayerHit(fatalCrash ? 200 : Math.round(wallHitSpeed * 1.8), ejectVel, 1.15);
+
+            if (!this.isRagdoll && this.health > 0) {
+              this.playerKnockdownRagdoll = true;
+              this.pendingWastedAfterEjection = false;
+              this.ejectedFlightTimer = 0;
+              this.playerEuphoria = createEuphoriaState({
+                worldVel: ejectVel,
+                impactSpeed: ejectSpd,
+                hitHeight: 1.15,
+                characterYaw: this.playerYaw,
+                recoverIfAlive: true,
+                startAirborne: true,
+              });
+            }
+            return;
+          } else if (wallHitSpeed >= 13.5) {
+            this.onPlayerHit(Math.round(wallHitSpeed * 1.6));
+          }
+          car.speed *= -0.22;
+        }
+      }
+
+      // Low-health smoke / ember warning & potential sudden explosion during driving
+      if (car.health <= 42 && !car.exploded) {
+        car.smokeTimer += dt;
+        if (car.smokeTimer >= 0.16) {
+          car.smokeTimer = 0;
+          const hoodPos = new THREE.Vector3(
+            car.position.x + fwdX * 1.35,
+            car.position.y + 1.02,
+            car.position.z + fwdZ * 1.35,
+          );
+          this.spawnBurst(hoodPos, car.health < 20 ? 0xf97316 : 0x3f3f46, 5, 2.2);
+          if (car.health < 16 && impactSpeed > 11 && Math.random() < 0.09) {
+            this.triggerCarExplosion(car, true);
+            return;
+          }
+        }
+      }
+    } else {
+      // Classic Old mode: preserve exact original crash behavior
+      const pen = this.resolveCircleCollisions(car.position, 1.45);
+      if (pen > 0.04 && impactSpeed > 5.5) {
+        this.damageVehicleAt(car, impactSpeed, car.speed < 0 ? 'rear' : 'front');
+        if (impactSpeed >= 21.5) {
+          car.speed = 0;
+          this.triggerWasted('crash');
+          return;
+        } else if (impactSpeed >= 13.5) {
+          this.onPlayerHit(Math.round(impactSpeed * 1.8));
+        }
+        car.speed *= -0.22;
+      }
     }
 
     const carGroundY = this.getGroundHeightAt(car.position.x, car.position.z, car.position.y);
@@ -7936,6 +8482,326 @@ export class AssassinEngine {
     car.root.position.copy(car.position);
     car.root.rotation.y = car.yaw;
     this.playerPos.copy(car.position);
+  }
+
+  private startCarRolloverCinematic(
+    car: DriveableVehicleSpec,
+    steerSign: number,
+  ) {
+    this.activeCinematic = 'car_rollover';
+    this.cinematicTimer = 0;
+    this.rolloverCar = car;
+    this.rolloverDir = steerSign;
+    this.rolloverForwardYaw = car.yaw;
+    this.rolloverStartPos.copy(car.position);
+    this.rolloverWillExplode = Math.random() < (car.health < 45 ? 0.5 : 0.28);
+    this.rolloverExploded = false;
+    this.rolloverGlassShattered = false;
+    this.rolloverGlassBlown = false;
+    this.rolloverDoorsOff = false;
+    this.rolloverHoodOff = false;
+    this.rolloverTrunkOff = false;
+    this.rolloverRoofOff = false;
+    this.rolloverFixedCamLocked = false;
+    this.rolloverInjuriesShown = false;
+    this.rolloverScrapeCooldown = 0;
+    this.keys.clear();
+    this.weaponWheelOpen = false;
+    this.sound.playMetalCrash(0.95);
+    this.emitSnapshot();
+  }
+
+  private updateCarRolloverCinematic(rawDt: number) {
+    this.cinematicTimer += rawDt;
+    this.rolloverScrapeCooldown = Math.max(0, this.rolloverScrapeCooldown - rawDt);
+    const t = this.cinematicTimer;
+    const car = this.rolloverCar;
+    if (!car) {
+      this.activeCinematic = 'none';
+      return;
+    }
+
+    const fwdX = Math.sin(this.rolloverForwardYaw);
+    const fwdZ = Math.cos(this.rolloverForwardYaw);
+    const rightX = Math.cos(this.rolloverForwardYaw);
+    const rightZ = -Math.sin(this.rolloverForwardYaw);
+
+    if (t < 2.55) {
+      // Phase 1: Multi-angle violent barrel roll with parts & glass flying off (and occasional explosion!)
+      const p = THREE.MathUtils.clamp(t / 2.55, 0, 1);
+      const slideDist = p * 22.0 * (1 - 0.18 * p);
+      car.position.x = this.rolloverStartPos.x + fwdX * slideDist + rightX * Math.sin(p * Math.PI) * this.rolloverDir * 1.4;
+      car.position.z = this.rolloverStartPos.z + fwdZ * slideDist + rightZ * Math.sin(p * Math.PI) * this.rolloverDir * 1.4;
+      this.resolveCircleCollisions(car.position, 1.45);
+      const groundY = this.getGroundHeightAt(car.position.x, car.position.z, car.position.y);
+      const bounceY = Math.abs(Math.sin(p * Math.PI * 3)) * 1.25 * (1 - p * 0.55);
+      // Settle inverted on roof frame (roll = +/-PI -> chassis bottom faces sky, offset +0.62 so roof rests on road)
+      const settleLift = THREE.MathUtils.smoothstep(p, 0.72, 1.0) * 0.65;
+      car.position.y = groundY + bounceY + settleLift;
+
+      const rollAngle = p * Math.PI * 3 * this.rolloverDir;
+      car.root.position.copy(car.position);
+      car.root.rotation.order = 'YXZ';
+      car.root.rotation.set(
+        Math.sin(p * Math.PI * 4) * 0.18,
+        this.rolloverForwardYaw + p * 0.52 * this.rolloverDir,
+        rollAngle,
+      );
+
+      if (t >= 0.24 && !this.rolloverGlassShattered) {
+        this.rolloverGlassShattered = true;
+        car.leftScratchDecal.visible = true;
+        car.rightScratchDecal.visible = true;
+        if (!car.windshieldBroken) {
+          car.windshieldCracked = true;
+          car.windshieldCrackOverlay.visible = true;
+        }
+        if (!car.sideWindowsBroken) {
+          car.sideWindowsCracked = true;
+          car.sideWinCrackOverlay.visible = true;
+        }
+        this.sound.playGlassShatter();
+        this.spawnBurst(car.position.clone().add(new THREE.Vector3(0, 1.1, 0)), 0xe0f2fe, 18, 4.2);
+      }
+
+      if (t >= 0.52 && !this.rolloverDoorsOff) {
+        this.rolloverDoorsOff = true;
+        this.sound.playMetalCrash(1.05);
+        if (!car.leftPanelDetached && car.leftPanel.parent) {
+          car.leftPanelDetached = true;
+          this.detachCarPart(car, car.leftPanel, 1.5);
+        }
+        if (!car.rightPanelDetached && car.rightPanel.parent) {
+          car.rightPanelDetached = true;
+          this.detachCarPart(car, car.rightPanel, 1.5);
+        }
+        if (!car.leftDoorDetached && car.leftDoor.parent) {
+          car.leftDoorDetached = true;
+          this.detachCarPart(car, car.leftDoor, 1.65);
+        }
+        if (!car.rightDoorDetached && car.rightDoor.parent) {
+          car.rightDoorDetached = true;
+          this.detachCarPart(car, car.rightDoor, 1.65);
+        }
+        this.spawnBurst(car.position.clone().add(new THREE.Vector3(0, 0.8, 0)), 0xfbbf24, 34, 6.2);
+      }
+
+      if (t >= 0.92 && !this.rolloverHoodOff) {
+        this.rolloverHoodOff = true;
+        this.sound.playMetalCrash(1.0);
+        if (!car.hoodDetached && car.hood.parent) {
+          car.hoodDetached = true;
+          this.detachCarPart(car, car.hood, 1.7);
+        }
+        if (!this.rolloverGlassBlown) {
+          this.rolloverGlassBlown = true;
+          car.windshieldBroken = true;
+          car.windshield.visible = false;
+          car.windshieldCrackOverlay.visible = false;
+          car.sideWindowsBroken = true;
+          car.sideWindows.visible = false;
+          car.sideWinCrackOverlay.visible = false;
+          this.sound.playGlassShatter();
+          this.spawnBurst(car.position.clone().add(new THREE.Vector3(0, 1.1, 0)), 0xbae6fd, 28, 5.5);
+        }
+      }
+
+      if (t >= 1.38 && !this.rolloverTrunkOff) {
+        this.rolloverTrunkOff = true;
+        if (!car.trunkDetached && car.trunkLid.parent) {
+          car.trunkDetached = true;
+          this.detachCarPart(car, car.trunkLid, 1.65);
+        }
+        this.sound.playMetalCrash(0.95);
+        this.spawnBurst(car.position.clone().add(new THREE.Vector3(0, 0.6, 0)), 0xf97316, 26, 5.4);
+      }
+
+      if (t >= 1.82 && !this.rolloverRoofOff) {
+        this.rolloverRoofOff = true;
+        if (!car.roofDetached && car.roof.parent) {
+          car.roofDetached = true;
+          this.detachCarPart(car, car.roof, 1.75);
+        }
+        this.sound.playMetalCrash(1.1);
+        this.spawnBurst(car.position.clone().add(new THREE.Vector3(0, 0.9, 0)), 0xfbbf24, 32, 6.0);
+      }
+
+      // Continuous sparks when rolling body touches pavement
+      if (bounceY < 0.28 && this.rolloverScrapeCooldown <= 0) {
+        this.rolloverScrapeCooldown = 0.08;
+        this.sound.playCarScrapeSparks();
+        this.spawnBurst(new THREE.Vector3(car.position.x, groundY + 0.15, car.position.z), 0xfbbf24, 12, 4.8);
+      }
+
+      // Mid-roll optional explosion!
+      if (this.rolloverWillExplode && !this.rolloverExploded && t >= 1.55) {
+        this.rolloverExploded = true;
+        this.rolloverCar = null;
+        car.root.rotation.order = 'YXZ';
+        car.root.rotation.set(0, this.rolloverForwardYaw, rollAngle);
+        this.triggerCarExplosion(car, true);
+        return;
+      }
+
+      // Multi-angle camera cuts across rollover
+      this.camera.fov = 64;
+      this.camera.updateProjectionMatrix();
+      if (t < 0.85) {
+        // Angle 1: Low front-quarter wheel-level shot catching first flip
+        this.camera.position.set(
+          car.position.x + fwdX * 5.2 + rightX * 3.4 * this.rolloverDir,
+          groundY + 0.95,
+          car.position.z + fwdZ * 5.2 + rightZ * 3.4 * this.rolloverDir,
+        );
+      } else if (t < 1.7) {
+        // Angle 2: Side-chase tracking shot showing doors, hood & trunk tearing free
+        this.camera.position.set(
+          car.position.x - rightX * 6.4 * this.rolloverDir,
+          groundY + 2.35,
+          car.position.z - rightZ * 6.4 * this.rolloverDir,
+        );
+      } else {
+        // Angle 3: Low rear-quarter impact shot watching roof fly off
+        this.camera.position.set(
+          car.position.x - fwdX * 6.2 + rightX * 2.8 * this.rolloverDir,
+          groundY + 1.35,
+          car.position.z - fwdZ * 6.2 + rightZ * 2.8 * this.rolloverDir,
+        );
+      }
+      this.camera.lookAt(car.position.x, car.position.y + 0.55, car.position.z);
+    } else if (t < 4.35) {
+      // Phase 2: Camera LOCKS into fixed position while overturned car slides toward screen trailing metal sparks!
+      if (!this.rolloverFixedCamLocked) {
+        this.rolloverFixedCamLocked = true;
+        this.rolloverSlideStartPos.copy(car.position);
+        const camGround = this.getGroundHeightAt(
+          car.position.x + fwdX * 13.5,
+          car.position.z + fwdZ * 13.5,
+          car.position.y,
+        );
+        this.rolloverFixedCamPos.set(
+          car.position.x + fwdX * 13.5 + rightX * 1.15,
+          camGround + 0.78,
+          car.position.z + fwdZ * 13.5 + rightZ * 1.15,
+        );
+      }
+
+      const sp = THREE.MathUtils.clamp((t - 2.55) / 1.8, 0, 1);
+      const easeOut = 1 - Math.pow(1 - sp, 2.2);
+      const slideForward = easeOut * 10.2;
+      car.position.x = this.rolloverSlideStartPos.x + fwdX * slideForward;
+      car.position.z = this.rolloverSlideStartPos.z + fwdZ * slideForward;
+      this.resolveCircleCollisions(car.position, 1.45);
+      const groundY = this.getGroundHeightAt(car.position.x, car.position.z, car.position.y);
+      car.position.y = groundY + 0.68;
+
+      car.root.position.copy(car.position);
+      car.root.rotation.order = 'YXZ';
+      car.root.rotation.set(
+        0.04,
+        this.rolloverForwardYaw + (0.52 + easeOut * 0.42) * this.rolloverDir,
+        Math.PI * this.rolloverDir,
+      );
+
+      // Sparks pouring from scraping roof/cab against asphalt
+      if (sp < 0.92) {
+        if (this.rolloverScrapeCooldown <= 0) {
+          this.rolloverScrapeCooldown = 0.06;
+          this.sound.playCarScrapeSparks();
+        }
+        this.spawnBurst(
+          new THREE.Vector3(
+            car.position.x + fwdX * 0.6 + (Math.random() - 0.5) * 0.9,
+            groundY + 0.14,
+            car.position.z + fwdZ * 0.6 + (Math.random() - 0.5) * 0.9,
+          ),
+          Math.random() < 0.55 ? 0xfbbf24 : 0xf97316,
+          9,
+          5.6,
+        );
+      }
+
+      // Locked camera!
+      this.camera.fov = 54;
+      this.camera.updateProjectionMatrix();
+      this.camera.position.copy(this.rolloverFixedCamPos);
+      this.camera.lookAt(car.position.x, groundY + 0.52, car.position.z);
+    } else {
+      // Phase 3: Close-up showing severely injured player bleeding with glass shards embedded in face & body -> Wasted!
+      const groundY = this.getGroundHeightAt(car.position.x, car.position.z, car.position.y);
+      if (!this.rolloverInjuriesShown) {
+        this.rolloverInjuriesShown = true;
+        this.activeVehicle = null;
+        this.assassin.root.visible = true;
+        setAssassinCrashInjuries(this.assassin, true);
+
+        this.playerPos.set(
+          car.position.x + rightX * 1.42 + fwdX * 0.45,
+          groundY,
+          car.position.z + rightZ * 1.42 + fwdZ * 0.45,
+        );
+        this.playerYaw = this.rolloverForwardYaw;
+        this.assassin.root.position.copy(this.playerPos);
+        this.assassin.root.rotation.set(0, this.playerYaw, 0);
+
+        // Sprawled injured pose leaning beside cab
+        this.assassin.pelvis.position.set(0, 0.24, 0);
+        this.assassin.pelvis.rotation.set(-1.38, 0.18, 0.22);
+        this.assassin.waistPivot.rotation.set(0.28, 0.12, 0);
+        this.assassin.torsoPivot.rotation.set(0.24, 0, -0.1);
+        this.assassin.neckPivot.rotation.set(0.25, -0.22, 0);
+        this.assassin.headPivot.rotation.set(0.18, 0, 0.2);
+        this.assassin.limbs.leftArm.pivot.rotation.set(-0.95, 0, 0.35);
+        this.assassin.limbs.leftArm.lowerPivot.rotation.x = -1.25;
+        this.assassin.limbs.rightArm.pivot.rotation.set(-0.78, 0, -0.68);
+        this.assassin.limbs.rightArm.lowerPivot.rotation.x = -0.85;
+        this.assassin.limbs.leftLeg.pivot.rotation.set(0.22, 0, 0.18);
+        this.assassin.limbs.leftLeg.lowerPivot.rotation.x = 0.62;
+        this.assassin.limbs.rightLeg.pivot.rotation.set(-0.15, 0, -0.24);
+        this.assassin.limbs.rightLeg.lowerPivot.rotation.x = 0.44;
+
+        this.sound.playBodySplatGore();
+        this.spawnBloodPoolDecal(this.playerPos.x, groundY, this.playerPos.z, 1.35);
+        this.spawnBurst(
+          new THREE.Vector3(this.playerPos.x, groundY + 0.36, this.playerPos.z),
+          0x991b1b,
+          32,
+          3.4,
+        );
+      }
+
+      // Subtle agonizing tremor & dripping crimson blood from wounds
+      const tremor = Math.sin(t * 22) * 0.035;
+      this.assassin.headPivot.rotation.z = 0.2 + tremor;
+      this.assassin.limbs.leftArm.lowerPivot.rotation.x = -1.25 + tremor * 1.8;
+      if (Math.random() < 0.22) {
+        this.spawnBurst(
+          new THREE.Vector3(this.playerPos.x, groundY + 0.32, this.playerPos.z),
+          0x991b1b,
+          3,
+          1.4,
+        );
+      }
+
+      const closeP = Math.min(1, (t - 4.35) / 1.8);
+      this.camera.fov = 46;
+      this.camera.updateProjectionMatrix();
+      this.camera.position.set(
+        this.playerPos.x + rightX * THREE.MathUtils.lerp(1.55, 1.05, closeP) - fwdX * 0.42,
+        groundY + THREE.MathUtils.lerp(0.88, 0.64, closeP),
+        this.playerPos.z + rightZ * THREE.MathUtils.lerp(1.55, 1.05, closeP) - fwdZ * 0.42,
+      );
+      this.camera.lookAt(
+        this.playerPos.x,
+        groundY + 0.34,
+        this.playerPos.z + 0.12,
+      );
+
+      if (t >= 6.25) {
+        this.rolloverCar = null;
+        this.triggerWasted('crash');
+      }
+    }
   }
 
   private updateRegeneration(dt: number) {
@@ -8031,13 +8897,15 @@ export class AssassinEngine {
 
   private updatePlayer(dt: number) {
     if (this.realismMode === 'new' && this.playerKnockdownRagdoll && this.playerEuphoria) {
+      this.ejectedFlightTimer += dt;
       const done = stepEuphoriaSimulation(
         this.playerEuphoria,
         dt,
         this.playerPos,
         this.playerYaw,
         (x, z, y) => this.getGroundHeightAt(x, z, y),
-        (pos, r) => this.resolveCircleCollisions(pos, r),
+        (pos, r) => this.resolveCircleCollisionsWithNormal(pos, r),
+        (wp, nx, nz, spd) => this.handleEuphoriaWallImpact(wp, nx, nz, spd, true),
       );
       if (this.fallDeathY !== null && this.playerPos.y < this.fallDeathY) {
         this.playerKnockdownRagdoll = false;
@@ -8062,6 +8930,7 @@ export class AssassinEngine {
       if (done) {
         this.playerKnockdownRagdoll = false;
         this.playerEuphoria = null;
+        setAssassinCrashInjuries(this.assassin, false);
         this.assassin.pelvis.position.set(0, 0.94, 0);
         this.assassin.pelvis.rotation.set(0, 0, 0);
         this.assassin.waistPivot.rotation.set(0, 0, 0);
@@ -9457,7 +10326,8 @@ export class AssassinEngine {
           this.playerPos,
           0.35,
           (x, z, y) => this.getGroundHeightAt(x, z, y),
-          (pos, r) => this.resolveCircleCollisions(pos, r),
+          (pos, r) => this.resolveCircleCollisionsWithNormal(pos, r),
+          (wp, nx, nz, spd) => this.handleEuphoriaWallImpact(wp, nx, nz, spd, true),
         );
         this.assassin.root.position.copy(this.playerPos);
         this.assassin.root.rotation.set(0, 0.35, 0);
@@ -9645,7 +10515,8 @@ export class AssassinEngine {
             npc.position,
             npc.yaw,
             (x, z, y) => this.getGroundHeightAt(x, z, y),
-            (pos, r) => this.resolveCircleCollisions(pos, r),
+            (pos, r) => this.resolveCircleCollisionsWithNormal(pos, r),
+            (wp, nx, nz, spd) => this.handleEuphoriaWallImpact(wp, nx, nz, spd, false),
           );
           npc.rig.root.position.copy(npc.position);
           npc.rig.root.rotation.y = npc.yaw;
@@ -9834,7 +10705,8 @@ export class AssassinEngine {
           npc.position,
           npc.yaw,
           (x, z, y) => this.getGroundHeightAt(x, z, y),
-          (pos, r) => this.resolveCircleCollisions(pos, r),
+          (pos, r) => this.resolveCircleCollisionsWithNormal(pos, r),
+          (wp, nx, nz, spd) => this.handleEuphoriaWallImpact(wp, nx, nz, spd, false),
         );
         npc.rig.root.position.copy(npc.position);
         npc.rig.root.rotation.y = npc.yaw;

@@ -84,7 +84,8 @@ export type ActiveCinematic =
   | 'fall_plunge_wasted'
   | 'ocean_dump'
   | 'arrested_transfer'
-  | 'carjack_pull_out';
+  | 'carjack_pull_out'
+  | 'car_rollover';
 
 export type ShopItemId =
   | 'energy_drink'
