@@ -74,6 +74,14 @@ import {
   buildSkyCityMap,
 } from './worldMapsBuilder';
 import { createProceduralTextures, type ProceduralTextureSet } from './textures';
+import {
+  applyEuphoriaImpulse,
+  applyEuphoriaToAssassinRig,
+  applyEuphoriaToNpcRig,
+  createEuphoriaState,
+  stepEuphoriaSimulation,
+  type EuphoriaState,
+} from './euphoriaRagdoll';
 
 interface NpcEntity {
   id: string;
@@ -147,6 +155,8 @@ interface NpcEntity {
   witnessPhase?: 'none' | 'shock_stop' | 'brisk_walk' | 'sprint';
   witnessPhaseTimer?: number;
   witnessFocusPos?: THREE.Vector3 | null;
+  lastHitZone?: NpcHitZone | null;
+  euphoria?: EuphoriaState | null;
   disposed: boolean;
 }
 
@@ -620,6 +630,11 @@ export class AssassinEngine {
   private ragdollProgress = 0;
   private ragdollSeed = 1;
   private deathReasonKey: 'crash' | 'combat' | 'fall' | 'fall_high' | 'plane_explosion' | null = null;
+  private playerEuphoria: EuphoriaState | null = null;
+  private playerKnockdownRagdoll = false;
+  private playerLastHitVel = new THREE.Vector3();
+  private playerLastHitHeight = 1.2;
+  private fallEuphoriaPhase2Init = false;
 
   private limbs: LimbMap = createDefaultLimbs();
   private isRegenerating = false;
@@ -1184,6 +1199,11 @@ export class AssassinEngine {
     this.carjackCar = null;
     this.carjackNpc = null;
     this.carjackPulledOut = false;
+    this.playerEuphoria = null;
+    this.playerKnockdownRagdoll = false;
+    this.playerLastHitVel.set(0, 0, 0);
+    this.playerLastHitHeight = 1.2;
+    this.fallEuphoriaPhase2Init = false;
 
     this.rebuildWorld(mapId);
     if (mapId === 'prison') {
@@ -1640,6 +1660,11 @@ export class AssassinEngine {
       this.isRagdoll = false;
       this.ragdollProgress = 0;
       this.deathReasonKey = null;
+      this.playerEuphoria = null;
+      this.playerKnockdownRagdoll = false;
+      this.playerLastHitVel.set(0, 0, 0);
+      this.playerLastHitHeight = 1.2;
+      this.fallEuphoriaPhase2Init = false;
 
       this.limbs = createDefaultLimbs();
       this.isRegenerating = false;
@@ -5212,9 +5237,11 @@ export class AssassinEngine {
     hitDir?: THREE.Vector3,
     hitKind: 'blade' | 'firearm' | 'blunt' = 'blunt',
     hitZone: NpcHitZone = 'torso',
+    impactSpeedOverride?: number,
   ) {
     if (npc.alertState === 'eliminated') return;
     npc.health -= amount;
+    npc.lastHitZone = hitZone;
 
     const isNewMode = this.realismMode === 'new';
     const hitHeight =
@@ -5298,18 +5325,47 @@ export class AssassinEngine {
     }
 
     if (npc.health <= 0) {
-      this.eliminateNpc(npc, isStealth, hitDir);
+      this.eliminateNpc(npc, isStealth, hitDir, impactSpeedOverride);
     } else {
       if (isNewMode) {
         npc.hitFlinchTimer = 0.36;
-        if (
+        const shouldKnockdown =
           hitKind === 'blunt' &&
-          ((isStealth && amount >= 24 && Math.random() < 0.5) || (!isStealth && amount < 45))
-        ) {
-          npc.knockdownTimer = Math.max(npc.knockdownTimer ?? 0, 1.85);
-          if (hitDir) {
-            npc.position.addScaledVector(hitDir, 0.55);
+          ((impactSpeedOverride !== undefined && impactSpeedOverride >= 4.5) ||
+            (isStealth && amount >= 24 && Math.random() < 0.5) ||
+            (!isStealth && amount < 45));
+        if (shouldKnockdown) {
+          const imp = hitDir
+            ? hitDir.clone().setY(0).normalize()
+            : new THREE.Vector3(-Math.sin(npc.yaw), 0, -Math.cos(npc.yaw));
+          const impSpeed = THREE.MathUtils.clamp(
+            impactSpeedOverride !== undefined ? impactSpeedOverride * 0.88 : amount * 0.22,
+            3.2,
+            14.5,
+          );
+          const liftY =
+            impactSpeedOverride !== undefined
+              ? THREE.MathUtils.clamp(impactSpeedOverride * 0.28, 1.2, 4.8)
+              : amount >= 34
+                ? 2.2
+                : 0.3;
+          const impulseVel = new THREE.Vector3(imp.x * impSpeed, liftY, imp.z * impSpeed);
+          if (npc.euphoria) {
+            applyEuphoriaImpulse(npc.euphoria, impulseVel, hitHeight, npc.yaw);
+          } else {
+            npc.euphoria = createEuphoriaState({
+              worldVel: impulseVel,
+              impactDir: imp,
+              impactSpeed: impSpeed,
+              hitHeight,
+              characterYaw: npc.yaw,
+              recoverIfAlive: true,
+              woundBias: npc.activeGrabZone ?? null,
+              severedArm: npc.severedArm ?? null,
+              startAirborne: liftY > 1.2,
+            });
           }
+          npc.knockdownTimer = 0;
         }
       }
       // Non-lethal hit: wounded NPC reacts, NO wanted stars until a kill or fatal maiming is witnessed!
@@ -5366,6 +5422,7 @@ export class AssassinEngine {
     npc: NpcEntity,
     isStealth: boolean,
     hitDir?: THREE.Vector3,
+    impactSpeedOverride?: number,
   ) {
     npc.health = 0;
     npc.bleedRate = 0;
@@ -5382,6 +5439,58 @@ export class AssassinEngine {
     // Tip backward if hit in front, forward if hit from behind
     npc.ragdollFallDir = npcFwd.dot(kb) < 0 ? -1 : 1;
     npc.ragdollVel.copy(kb).multiplyScalar(npc.isThroatCollapsed ? 0.5 : isStealth ? 2.4 : 4.6);
+
+    if (this.realismMode === 'new') {
+      const zone = npc.lastHitZone ?? 'torso';
+      const hitH = npc.isThroatCollapsed
+        ? 0.48
+        : zone === 'head'
+          ? 1.66
+          : zone === 'neck'
+            ? 1.46
+            : zone === 'leftLeg' || zone === 'rightLeg'
+              ? 0.56
+              : 1.22;
+      const impSpeed =
+        impactSpeedOverride !== undefined
+          ? THREE.MathUtils.clamp(impactSpeedOverride * 0.92, 4.0, 18.0)
+          : npc.isThroatCollapsed
+            ? 1.1
+            : isStealth
+              ? 3.1
+              : 5.4;
+      const liftY =
+        impactSpeedOverride !== undefined
+          ? THREE.MathUtils.clamp(impactSpeedOverride * 0.34, 1.5, 6.2)
+          : zone === 'head'
+            ? 1.1
+            : 0.45;
+      const worldVel = new THREE.Vector3(kb.x * impSpeed, liftY, kb.z * impSpeed);
+      if (npc.euphoria) {
+        npc.euphoria.recoverIfAlive = false;
+        npc.euphoria.woundBias = npc.activeGrabZone ?? zone;
+        npc.euphoria.severedArm = npc.severedArm ?? null;
+        applyEuphoriaImpulse(npc.euphoria, worldVel, hitH, npc.yaw);
+      } else {
+        npc.euphoria = createEuphoriaState({
+          worldVel,
+          impactDir: kb,
+          impactSpeed: impSpeed,
+          hitHeight: hitH,
+          characterYaw: npc.yaw,
+          pelvisY: npc.isThroatCollapsed ? 0.28 : 0.94,
+          recoverIfAlive: false,
+          woundBias: npc.activeGrabZone ?? zone,
+          severedArm: npc.severedArm ?? null,
+          startAirborne: liftY > 1.2,
+        });
+        if (npc.isThroatCollapsed) {
+          npc.euphoria.pitch = 0.88;
+          npc.euphoria.roll = 0.25;
+          npc.euphoria.phase = 'impact_writhe';
+        }
+      }
+    }
 
     this.spawnBurst(
       npc.position.clone().add(new THREE.Vector3(0, 1.2, 0)),
@@ -5615,8 +5724,17 @@ export class AssassinEngine {
     this.conversationActive = false;
     this.activeTalkNpcId = null;
 
+    let crashEjectVel: THREE.Vector3 | null = null;
     if (this.activeVehicle) {
       const car = this.activeVehicle;
+      if (reasonKey === 'crash') {
+        const sp = Math.max(8, Math.abs(car.speed)) * 0.62;
+        crashEjectVel = new THREE.Vector3(
+          Math.sin(car.yaw) * sp,
+          4.2,
+          Math.cos(car.yaw) * sp,
+        );
+      }
       this.playerPos.set(
         car.position.x + Math.cos(car.yaw) * 1.6,
         this.getGroundHeightAt(car.position.x, car.position.z),
@@ -5624,6 +5742,32 @@ export class AssassinEngine {
       );
       this.activeVehicle = null;
       this.assassin.root.visible = true;
+    }
+
+    if (this.realismMode === 'new' && !this.planeCameraFrozen) {
+      this.playerKnockdownRagdoll = false;
+      const worldVel = crashEjectVel
+        ? crashEjectVel
+        : this.playerLastHitVel.lengthSq() > 0.04
+          ? this.playerLastHitVel.clone()
+          : new THREE.Vector3(
+              -Math.sin(this.playerYaw) * 3.8,
+              0.8,
+              -Math.cos(this.playerYaw) * 3.8,
+            );
+      if (this.playerEuphoria) {
+        this.playerEuphoria.recoverIfAlive = false;
+        applyEuphoriaImpulse(this.playerEuphoria, worldVel, this.playerLastHitHeight, this.playerYaw);
+      } else {
+        this.playerEuphoria = createEuphoriaState({
+          worldVel,
+          impactSpeed: Math.max(3.6, worldVel.length()),
+          hitHeight: this.playerLastHitHeight,
+          characterYaw: this.playerYaw,
+          recoverIfAlive: false,
+          startAirborne: worldVel.y > 1.2,
+        });
+      }
     }
 
     this.phase = 'defeat';
@@ -6215,23 +6359,46 @@ export class AssassinEngine {
         return;
       }
       this.ragdollProgress = Math.min(1, this.ragdollProgress + rawDt * 1.4);
-      applyRagdollPose(
-        this.assassin,
-        this.ragdollProgress,
-        this.ragdollSeed,
-        this.realismMode === 'new',
-      );
-      updateClothPhysics(
-        this.assassin,
-        0,
-        0.22 * this.ragdollProgress,
-        -0.18 * this.ragdollProgress,
-        false,
-        rawDt,
-        0,
-        0,
-        true,
-      );
+      if (this.realismMode === 'new' && this.playerEuphoria) {
+        stepEuphoriaSimulation(
+          this.playerEuphoria,
+          dt,
+          this.playerPos,
+          this.playerYaw,
+          (x, z, y) => this.getGroundHeightAt(x, z, y),
+          (pos, r) => this.resolveCircleCollisions(pos, r),
+        );
+        applyEuphoriaToAssassinRig(this.assassin, this.playerEuphoria);
+        updateClothPhysics(
+          this.assassin,
+          Math.hypot(this.playerEuphoria.vel.x, this.playerEuphoria.vel.z),
+          this.playerEuphoria.lLegX.theta,
+          this.playerEuphoria.rLegX.theta,
+          false,
+          dt,
+          0,
+          0,
+          true,
+        );
+      } else {
+        applyRagdollPose(
+          this.assassin,
+          this.ragdollProgress,
+          this.ragdollSeed,
+          this.realismMode === 'new',
+        );
+        updateClothPhysics(
+          this.assassin,
+          0,
+          0.22 * this.ragdollProgress,
+          -0.18 * this.ragdollProgress,
+          false,
+          rawDt,
+          0,
+          0,
+          true,
+        );
+      }
       this.assassin.root.position.copy(this.playerPos);
       this.camYaw += rawDt * 0.25;
       this.updateCamera(rawDt);
@@ -7499,8 +7666,18 @@ export class AssassinEngine {
           Math.abs(latDist) < 1.05 &&
           Math.abs(car.speed) > 4.2
         ) {
+          const hitSpeed = Math.abs(car.speed);
+          const sign = Math.sign(car.speed) || 1;
+          const hitVel = new THREE.Vector3(
+            Math.sin(car.yaw) * sign * Math.max(5.5, hitSpeed * 0.9),
+            hitSpeed > 7 ? 3.2 : 1.6,
+            Math.cos(car.yaw) * sign * Math.max(5.5, hitSpeed * 0.9),
+          );
           car.speed = 0;
-          this.onPlayerHit(10);
+          this.onPlayerHit(10, hitVel, 0.72);
+          if (this.realismMode === 'new' && this.health > 0 && !this.isRagdoll) {
+            this.triggerPlayerEuphoriaKnockdown(hitVel, 0.72);
+          }
         }
       }
 
@@ -7695,18 +7872,39 @@ export class AssassinEngine {
       }
     }
 
-    // 3. Hit NPCs with car
+    // 3. Hit NPCs with car (plus real-time Euphoria momentum transfer to fallen bodies in New mode!)
     if (impactSpeed > 4.5) {
+      const carSign = car.speed >= 0 ? 1 : -1;
       for (const npc of this.npcs) {
-        if (npc.alertState === 'eliminated') continue;
+        if (npc.disposed) continue;
         const d = npc.position.distanceTo(car.position);
         if (d < 2.25) {
+          _v3.subVectors(npc.position, car.position).setY(0);
+          if (_v3.lengthSq() < 0.001) {
+            _v3.set(fwdX * carSign, 0, fwdZ * carSign);
+          } else {
+            _v3.normalize();
+          }
+          if (npc.alertState === 'eliminated' || (this.realismMode === 'new' && npc.euphoria)) {
+            if (this.realismMode === 'new' && npc.euphoria) {
+              const pushOut = 2.28 - d;
+              if (pushOut > 0) {
+                npc.position.addScaledVector(_v3, pushOut);
+              }
+              const bumperVel = new THREE.Vector3(
+                (_v3.x * 0.5 + fwdX * carSign * 0.5) * Math.min(14, impactSpeed * 0.85),
+                Math.min(4.8, impactSpeed * 0.28),
+                (_v3.z * 0.5 + fwdZ * carSign * 0.5) * Math.min(14, impactSpeed * 0.85),
+              );
+              applyEuphoriaImpulse(npc.euphoria, bumperVel, 0.42, npc.yaw);
+            }
+            continue;
+          }
           const bumpDmg =
             this.realismMode === 'new' && impactSpeed < 9.5
               ? impactSpeed * 4.5
               : impactSpeed * 9;
-          _v3.subVectors(npc.position, car.position).setY(0).normalize();
-          this.damageNpc(npc, bumpDmg, false, _v3);
+          this.damageNpc(npc, bumpDmg, false, _v3, 'blunt', 'torso', impactSpeed);
         }
       }
     }
@@ -7808,7 +8006,71 @@ export class AssassinEngine {
     }
   }
 
+  private triggerPlayerEuphoriaKnockdown(
+    impulseVel: THREE.Vector3,
+    hitHeight = 0.85,
+  ) {
+    if (this.realismMode !== 'new' || this.isRagdoll || this.health <= 0) return;
+    if (this.playerEuphoria) {
+      this.playerEuphoria.recoverIfAlive = true;
+      applyEuphoriaImpulse(this.playerEuphoria, impulseVel, hitHeight, this.playerYaw);
+    } else {
+      this.playerKnockdownRagdoll = true;
+      this.weaponWheelOpen = false;
+      this.crouchToggled = false;
+      this.playerEuphoria = createEuphoriaState({
+        worldVel: impulseVel,
+        impactSpeed: impulseVel.length(),
+        hitHeight,
+        characterYaw: this.playerYaw,
+        recoverIfAlive: true,
+        startAirborne: impulseVel.y > 1.2,
+      });
+    }
+  }
+
   private updatePlayer(dt: number) {
+    if (this.realismMode === 'new' && this.playerKnockdownRagdoll && this.playerEuphoria) {
+      const done = stepEuphoriaSimulation(
+        this.playerEuphoria,
+        dt,
+        this.playerPos,
+        this.playerYaw,
+        (x, z, y) => this.getGroundHeightAt(x, z, y),
+        (pos, r) => this.resolveCircleCollisions(pos, r),
+      );
+      if (this.fallDeathY !== null && this.playerPos.y < this.fallDeathY) {
+        this.playerKnockdownRagdoll = false;
+        this.playerEuphoria = null;
+        this.triggerHighFallCinematic(-115, 0, 0, false);
+        return;
+      }
+      applyEuphoriaToAssassinRig(this.assassin, this.playerEuphoria);
+      this.assassin.root.position.copy(this.playerPos);
+      this.assassin.root.rotation.y = this.playerYaw;
+      updateClothPhysics(
+        this.assassin,
+        Math.hypot(this.playerEuphoria.vel.x, this.playerEuphoria.vel.z),
+        this.playerEuphoria.lLegX.theta,
+        this.playerEuphoria.rLegX.theta,
+        false,
+        dt,
+        0,
+        0,
+        true,
+      );
+      if (done) {
+        this.playerKnockdownRagdoll = false;
+        this.playerEuphoria = null;
+        this.assassin.pelvis.position.set(0, 0.94, 0);
+        this.assassin.pelvis.rotation.set(0, 0, 0);
+        this.assassin.waistPivot.rotation.set(0, 0, 0);
+        this.assassin.torsoPivot.rotation.set(0, 0, 0);
+        this.assassin.neckPivot.rotation.set(0, 0, 0);
+        this.assassin.headPivot.rotation.set(0, 0, 0);
+      }
+      return;
+    }
     let moveX = 0;
     let moveZ = 0;
     if (!this.conversationActive) {
@@ -8376,7 +8638,12 @@ export class AssassinEngine {
           p.position.y >= this.playerPos.y + 0.1 &&
           p.position.y <= maxH
         ) {
-          this.onPlayerHit(p.damage);
+          const hitDir = p.velocity.clone().setY(0);
+          if (hitDir.lengthSq() > 0.001) {
+            hitDir.normalize().multiplyScalar(5.2);
+          }
+          const relH = THREE.MathUtils.clamp(p.position.y - this.playerPos.y, 0.25, 1.72);
+          this.onPlayerHit(p.damage, hitDir, relH);
           remove = true;
         }
       }
@@ -8388,8 +8655,25 @@ export class AssassinEngine {
     }
   }
 
-  private onPlayerHit(damage: number) {
+  private onPlayerHit(
+    damage: number,
+    impulseVel?: THREE.Vector3,
+    hitHeight = 1.22,
+  ) {
     if (this.isRagdoll || this.activeCinematic !== 'none') return;
+    if (impulseVel) {
+      this.playerLastHitVel.copy(impulseVel);
+    } else {
+      this.playerLastHitVel.set(
+        -Math.sin(this.playerYaw) * 3.4,
+        0.4,
+        -Math.cos(this.playerYaw) * 3.4,
+      );
+    }
+    this.playerLastHitHeight = hitHeight;
+    if (this.realismMode === 'new' && this.playerEuphoria && impulseVel) {
+      applyEuphoriaImpulse(this.playerEuphoria, impulseVel, hitHeight, this.playerYaw);
+    }
 
     // Non-lethal Police Taze/Arrest when Wanted and near an officer on City/Coast/Sky
     const policeClose = this.npcs.some(
@@ -9084,11 +9368,28 @@ export class AssassinEngine {
     this.fallPlungeImpactZ = impactZ;
     this.fallPlungeIsCityHighDrop = isCityHighDrop;
     this.fallGoreSpawned = false;
+    this.fallEuphoriaPhase2Init = false;
     this.fallCinematicStartPos.set(
       this.playerPos.x,
       isCityHighDrop ? this.playerPos.y + 13.5 : Math.max(this.playerPos.y, -7),
       this.playerPos.z,
     );
+    if (this.realismMode === 'new') {
+      this.playerKnockdownRagdoll = false;
+      this.playerEuphoria = createEuphoriaState({
+        worldVel: new THREE.Vector3(
+          (impactX - this.fallCinematicStartPos.x) * 0.45,
+          -9.5,
+          (impactZ - this.fallCinematicStartPos.z) * 0.45,
+        ),
+        impactSpeed: 9.8,
+        hitHeight: 1.4,
+        characterYaw: this.playerYaw,
+        pelvisY: 0.94,
+        recoverIfAlive: false,
+        startAirborne: true,
+      });
+    }
     this.keys.clear();
     this.weaponWheelOpen = false;
     this.appearanceMenuOpen = false;
@@ -9115,11 +9416,26 @@ export class AssassinEngine {
       const curZ = THREE.MathUtils.lerp(this.fallCinematicStartPos.z, impactZ, p);
       this.playerPos.set(curX, curY, curZ);
       this.assassin.root.position.copy(this.playerPos);
-      this.assassin.root.rotation.set(t * 4.5, this.playerYaw + t * 2.8, Math.sin(t * 6) * 0.7);
-      this.assassin.limbs.leftArm.pivot.rotation.x = -2.2 + Math.sin(t * 15) * 0.6;
-      this.assassin.limbs.rightArm.pivot.rotation.x = -2.2 - Math.sin(t * 15) * 0.6;
-      this.assassin.limbs.leftLeg.pivot.rotation.x = Math.sin(t * 14) * 0.55;
-      this.assassin.limbs.rightLeg.pivot.rotation.x = -Math.sin(t * 14) * 0.55;
+
+      if (this.realismMode === 'new' && this.playerEuphoria) {
+        const tmpPos = this.playerPos.clone();
+        stepEuphoriaSimulation(
+          this.playerEuphoria,
+          rawDt,
+          tmpPos,
+          this.playerYaw,
+          () => curY - 40,
+          () => 0,
+        );
+        this.assassin.root.rotation.set(0, this.playerYaw, 0);
+        applyEuphoriaToAssassinRig(this.assassin, this.playerEuphoria);
+      } else {
+        this.assassin.root.rotation.set(t * 4.5, this.playerYaw + t * 2.8, Math.sin(t * 6) * 0.7);
+        this.assassin.limbs.leftArm.pivot.rotation.x = -2.2 + Math.sin(t * 15) * 0.6;
+        this.assassin.limbs.rightArm.pivot.rotation.x = -2.2 - Math.sin(t * 15) * 0.6;
+        this.assassin.limbs.leftLeg.pivot.rotation.x = Math.sin(t * 14) * 0.55;
+        this.assassin.limbs.rightLeg.pivot.rotation.x = -Math.sin(t * 14) * 0.55;
+      }
 
       this.camera.fov = 74;
       this.camera.updateProjectionMatrix();
@@ -9127,10 +9443,31 @@ export class AssassinEngine {
       this.camera.lookAt(curX, curY - 2.0, curZ);
     } else {
       // Phase 2: Hard cut to Downtown street impact shot — dismembered limbs & blood splatter!
-      this.playerPos.set(impactX, streetY, impactZ);
-      this.assassin.root.position.copy(this.playerPos);
-      this.assassin.root.rotation.set(0, 0.35, 0);
-      applyRagdollPose(this.assassin, 1.0, 1, this.realismMode === 'new');
+      if (this.realismMode === 'new' && this.playerEuphoria) {
+        if (!this.fallEuphoriaPhase2Init) {
+          this.fallEuphoriaPhase2Init = true;
+          this.playerPos.set(impactX, streetY, impactZ);
+          this.playerEuphoria.pelvisY = 1.6;
+          this.playerEuphoria.vel.set(1.8, -16.5, -1.2);
+          this.playerEuphoria.phase = 'airborne_brace';
+        }
+        stepEuphoriaSimulation(
+          this.playerEuphoria,
+          rawDt,
+          this.playerPos,
+          0.35,
+          (x, z, y) => this.getGroundHeightAt(x, z, y),
+          (pos, r) => this.resolveCircleCollisions(pos, r),
+        );
+        this.assassin.root.position.copy(this.playerPos);
+        this.assassin.root.rotation.set(0, 0.35, 0);
+        applyEuphoriaToAssassinRig(this.assassin, this.playerEuphoria);
+      } else {
+        this.playerPos.set(impactX, streetY, impactZ);
+        this.assassin.root.position.copy(this.playerPos);
+        this.assassin.root.rotation.set(0, 0.35, 0);
+        applyRagdollPose(this.assassin, 1.0, 1, false);
+      }
 
       if (!this.fallGoreSpawned) {
         this.fallGoreSpawned = true;
@@ -9301,19 +9638,33 @@ export class AssassinEngine {
         npc.rig.phoneMesh.visible = false;
         npc.rig.posterMesh.visible = false;
         npc.deathTimer = Math.min(1, npc.deathTimer + dt * 2.2);
-        if (npc.ragdollVel.lengthSq() > 0.01) {
-          npc.position.addScaledVector(npc.ragdollVel, dt);
-          npc.ragdollVel.multiplyScalar(Math.max(0, 1 - dt * 5.2));
-          npc.position.y = this.getGroundHeightAt(npc.position.x, npc.position.z);
-          this.resolveCircleCollisions(npc.position, 0.44);
+        if (isNewMode && npc.euphoria) {
+          stepEuphoriaSimulation(
+            npc.euphoria,
+            dt,
+            npc.position,
+            npc.yaw,
+            (x, z, y) => this.getGroundHeightAt(x, z, y),
+            (pos, r) => this.resolveCircleCollisions(pos, r),
+          );
           npc.rig.root.position.copy(npc.position);
+          npc.rig.root.rotation.y = npc.yaw;
+          applyEuphoriaToNpcRig(npc.rig, npc.euphoria, npc.severedArm);
+        } else {
+          if (npc.ragdollVel.lengthSq() > 0.01) {
+            npc.position.addScaledVector(npc.ragdollVel, dt);
+            npc.ragdollVel.multiplyScalar(Math.max(0, 1 - dt * 5.2));
+            npc.position.y = this.getGroundHeightAt(npc.position.x, npc.position.z);
+            this.resolveCircleCollisions(npc.position, 0.44);
+            npc.rig.root.position.copy(npc.position);
+          }
+          applyNpcRagdollPose(
+            npc.rig,
+            npc.deathTimer,
+            npc.ragdollSeed,
+            npc.ragdollFallDir,
+          );
         }
-        applyNpcRagdollPose(
-          npc.rig,
-          npc.deathTimer,
-          npc.ragdollSeed,
-          npc.ragdollFallDir,
-        );
         continue;
       }
 
@@ -9475,7 +9826,33 @@ export class AssassinEngine {
         continue;
       }
 
-      // NEW MODE: Knockdown sprawl & 2-phase Push-Up Get-Up Recovery (Video 3 0:04-0:07)
+      // NEW MODE: Real-time Euphoria Stagger / Brace / Ground Push-Up Recovery
+      if (isNewMode && npc.euphoria) {
+        const done = stepEuphoriaSimulation(
+          npc.euphoria,
+          dt,
+          npc.position,
+          npc.yaw,
+          (x, z, y) => this.getGroundHeightAt(x, z, y),
+          (pos, r) => this.resolveCircleCollisions(pos, r),
+        );
+        npc.rig.root.position.copy(npc.position);
+        npc.rig.root.rotation.y = npc.yaw;
+        applyEuphoriaToNpcRig(npc.rig, npc.euphoria, npc.severedArm);
+        if (done) {
+          npc.euphoria = null;
+          npc.rig.bodyPivot.position.set(0, 0.94, 0);
+          npc.rig.bodyPivot.rotation.set(0, 0, 0);
+          npc.rig.spinePivot.rotation.set(0, 0, 0);
+          npc.rig.neckPivot.rotation.set(0, 0, 0);
+          npc.rig.head.rotation.set(0, 0, 0);
+          npc.rig.leftAnkle.rotation.set(0, 0, 0);
+          npc.rig.rightAnkle.rotation.set(0, 0, 0);
+        }
+        continue;
+      }
+
+      // NEW MODE: Fallback knockdown recovery
       if (isNewMode && (npc.knockdownTimer ?? 0) > 0) {
         npc.knockdownTimer = Math.max(0, (npc.knockdownTimer ?? 0) - dt);
         const totalKd = 1.85;
@@ -9582,11 +9959,24 @@ export class AssassinEngine {
             if (isNewMode && targetNpc) {
               targetNpc.hitFlinchTimer = 0.38;
               if (Math.random() < 0.24) {
-                targetNpc.knockdownTimer = 1.65;
+                const punchDir = _v1.subVectors(targetNpc.position, npc.position).setY(0);
+                if (punchDir.lengthSq() > 0.001) punchDir.normalize();
+                else punchDir.set(Math.sin(npc.yaw), 0, Math.cos(npc.yaw));
+                targetNpc.euphoria = createEuphoriaState({
+                  worldVel: new THREE.Vector3(punchDir.x * 4.4, 1.4, punchDir.z * 4.4),
+                  impactDir: punchDir,
+                  impactSpeed: 4.8,
+                  hitHeight: 1.42,
+                  characterYaw: targetNpc.yaw,
+                  recoverIfAlive: true,
+                  startAirborne: true,
+                });
               }
             }
             if (npc.isPlayerFighter && !this.activeVehicle && dist < 1.8) {
-              this.onPlayerHit(5);
+              const pDir = _v1.subVectors(this.playerPos, npc.position).setY(0);
+              if (pDir.lengthSq() > 0.001) pDir.normalize().multiplyScalar(3.6);
+              this.onPlayerHit(5, pDir, 1.42);
             }
           }
         }

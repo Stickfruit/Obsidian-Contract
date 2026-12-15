@@ -587,8 +587,19 @@ export const UI_STRINGS: Record<LanguageCode, UiStrings> = {
     mobileTrash: 'Load',
     updatesEntries: [
       {
-        version: 'v1.9',
+        version: 'v1.10',
         isLatest: true,
+        title: 'New Mode Euphoria Ragdoll Physics Engine',
+        items: [
+          'New Mode Exclusive: Replaced pre-recorded ragdoll poses with real-time Euphoria-style physical, musculoskeletal spring-damper, and central nervous system simulations.',
+          'Dynamic Stagger & Balance Recovery: Non-fatal car bumps and heavy impacts trigger live protective stepping and arm windmilling before the body falls or catches its balance.',
+          'Airborne Brace-for-Impact & Post-Impact Writhe: Falling characters orient hands toward the incoming ground plane to cushion impacts, protect their head, react toward wound zones as consciousness fades, or push themselves back upright when alive.',
+          'Full Momentum Coupling: Hit location height (head, torso, legs), impact angle, pavement bounces, wall deflections, and running over fallen bodies drive live ragdoll spin and collisions.',
+        ],
+      },
+      {
+        version: 'v1.9',
+        isLatest: false,
         title: 'New Mode Realistic Gore, Wounds & Plane Boarding Intro',
         items: [
           'New Mode Exclusive: Injured NPCs keep persistent visible wounds and react by grabbing the exact area where they were shot or slashed.',
@@ -1021,8 +1032,19 @@ export const UI_STRINGS: Record<LanguageCode, UiStrings> = {
     mobileTrash: 'Cargar',
     updatesEntries: [
       {
-        version: 'v1.9',
+        version: 'v1.10',
         isLatest: true,
+        title: 'Modo Nuevo: Motor Físico Euphoria Ragdoll',
+        items: [
+          'Exclusivo del Modo Nuevo: Reemplaza las animaciones pregrabadas por una simulación en tiempo real estilo Euphoria con física, muelles musculares y sistema nervioso central.',
+          'Desequilibrio y Recuperación: Los golpes leves de coche e impactos activan pasos reflejos y braceo dinámico para intentar mantener el equilibrio antes de caer.',
+          'Protección en el Aire y Reacción Nerviosa: Al caer, los brazos buscan cubrir el impacto contra el suelo, protegen la cabeza, se encogen hacia la herida mientras pierden el conocimiento o se impulsan para levantarse si siguen vivos.',
+          'Física de Impacto Total: La altura del impacto (cabeza, torso o piernas), el rebote contra el asfalto, los choques contra paredes y atropellar cuerpos caídos transfieren fuerza real en tiempo real.',
+        ],
+      },
+      {
+        version: 'v1.9',
+        isLatest: false,
         title: 'Modo Nuevo: Heridas Reales, Testigos e Intro del Avión',
         items: [
           'Exclusivo del Modo Nuevo: Los NPC heridos no mueren al instante; conservan heridas visibles y se agarran exactamente la zona donde reciben el impacto.',
@@ -1455,8 +1477,19 @@ export const UI_STRINGS: Record<LanguageCode, UiStrings> = {
     mobileTrash: 'Charger',
     updatesEntries: [
       {
-        version: 'v1.9',
+        version: 'v1.10',
         isLatest: true,
+        title: 'Mode Nouveau : Moteur Physique Ragdoll Euphoria',
+        items: [
+          'Exclusif au Mode Nouveau : Remplace les poses préenregistrées par une simulation en temps réel de type Euphoria combinant physique, ressorts musculaires et système nerveux central.',
+          'Déséquilibre et Rétablissement : Les chocs non mortels déclenchent de vrais pas réflexes et des mouvements de bras pour tenter de retrouver l’équilibre.',
+          'Réflexe d’Impact et Contractions : En chute libre, les mains s’orientent vers le sol pour amortir le choc et protéger la tête ; au sol, le corps réagit vers ses blessures ou se relève par poussée musculaire s’il survit.',
+          'Couplage Dynamique : La hauteur d’impact (tête, torse, jambes), les rebonds sur l’asphalte, les murs et les collisions en voiture avec des corps au sol calculent la rotation en direct.',
+        ],
+      },
+      {
+        version: 'v1.9',
+        isLatest: false,
         title: 'Mode Nouveau : Blessures Réalistes, Témoins & Scène d’Avion',
         items: [
           'Exclusif au Mode Nouveau : Les PNJ blessés gardent des plaies visibles et saisissent la zone exacte touchée par les balles ou les lames.',
@@ -1887,8 +1920,19 @@ export const UI_STRINGS: Record<LanguageCode, UiStrings> = {
     mobileTrash: '回収',
     updatesEntries: [
       {
-        version: 'v1.9',
+        version: 'v1.10',
         isLatest: true,
+        title: '新モード専用：Euphoria物理ラグドール導入',
+        items: [
+          '新モード限定：事前収録アニメーションではなく、物理演算・筋肉バネ・中枢神経反射をリアルタイム計算するEuphoria方式のラグドールを搭載。',
+          'よろめき＆バランス回復反射：致命傷でない接触や打撃では、転倒前に足を踏み出し腕を振って体勢を立て直そうとします。',
+          '落下時の受け身と神経反応：空中で地面方向へ腕を伸ばして頭を守り、着地後は傷口をかばう痙攣や、生存時の腕立て起き上がり動作をリアルタイム生成。',
+          '完全な運動量連動：被弾部位の高さ（頭・胴体・脚）、アスファルトでのバウンド、壁衝突、倒れた体への車両追突まで物理挙動に反映されます。',
+        ],
+      },
+      {
+        version: 'v1.9',
+        isLatest: false,
         title: '新モード専用：リアル出血・部位損傷＆機内イベント刷新',
         items: [
           '新モード限定：負傷したNPCは即死せず傷跡が残り、撃たれたり斬られたりした部位を手で押さえて反応します。',
