@@ -44,7 +44,8 @@ export type OutfitId =
   | 'leather'
   | 'coastal'
   | 'trench'
-  | 'cyber';
+  | 'cyber'
+  | 'prisoner';
 
 export type HotelRoomId = '201' | '202' | '203';
 
@@ -61,7 +62,14 @@ export type VehicleVariant =
   | 'suv'
   | 'pickup'
   | 'van'
-  | 'police';
+  | 'police'
+  | 'garbage_truck';
+
+export type PlayMode = 'single' | 'multi';
+
+export type RealismMode = 'classic' | 'new';
+
+export type ConsumableItemId = 'energy_drink' | 'bento_meal' | 'medkit' | 'wine';
 
 export type ActiveCinematic =
   | 'none'
@@ -75,7 +83,8 @@ export type ActiveCinematic =
   | 'plane_crash_wasted'
   | 'fall_plunge_wasted'
   | 'ocean_dump'
-  | 'arrested_transfer';
+  | 'arrested_transfer'
+  | 'carjack_pull_out';
 
 export type ShopItemId =
   | 'energy_drink'
@@ -100,6 +109,7 @@ export type NpcAlertState =
   | 'arrested'
   | 'fleeing'
   | 'cowering'
+  | 'surrender'
   | 'threaten'
   | 'combat'
   | 'eliminated';
@@ -179,10 +189,20 @@ export interface GameSnapshot {
   planeIntegrity: number;
   elevatorRiding: boolean;
   canSurrender: boolean;
+  playMode: PlayMode;
+  realismMode: RealismMode;
+  mpRoomCode: string;
+  mpConnectedPlayers: number;
+  mpStatus: 'offline' | 'connecting' | 'connected';
   cash: number;
   hasWine: boolean;
   wineDelivered: boolean;
   drunkTimer: number;
+  consumableInventory: Record<ConsumableItemId, number>;
+  equippedConsumable: ConsumableItemId | null;
+  trashCollected: number;
+  trashTotal: number;
+  trashMissionDone: boolean;
   hotelFloor: HotelFloor;
   elevatorMenuOpen: boolean;
   phoneOpen: boolean;

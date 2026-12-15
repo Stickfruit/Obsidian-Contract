@@ -1,4 +1,4 @@
-import type { LanguageCode, OutfitId, RegenStage, ShopItemId, WeaponId, WeatherType } from '../types/game';
+import type { ConsumableItemId, LanguageCode, OutfitId, RegenStage, ShopItemId, WeaponId, WeatherType } from '../types/game';
 
 export interface UiStrings {
   langLabel: string;
@@ -179,6 +179,61 @@ export interface UiStrings {
   outfits: Record<OutfitId, { label: string; desc: string }>;
   regenStages: Record<RegenStage, string>;
   weapons: Record<WeaponId, { label: string; sub: string }>;
+  consumableNames: Record<ConsumableItemId, string>;
+  consumeBtn: string;
+  equippedItemTag: string;
+  promptCollectTrash: string;
+  promptTruckCollectTrash: string;
+  missionTrashTitle: string;
+  trashLabel: string;
+  menuSinglePlayer: string;
+  menuMultiplayer: string;
+  menuRoomCodeLabel: string;
+  menuOnlinePlayers: string;
+  menuConnecting: string;
+  menuConnected: string;
+  menuEnterMulti: string;
+  garbageTruckTag: string;
+  promptCarjack: string;
+  menuModeLabel: string;
+  menuModeClassic: string;
+  menuModeNew: string;
+  menuModeClassicDesc: string;
+  menuModeNewDesc: string;
+  updatesBtn: string;
+  updatesTitle: string;
+  updatesSubtitle: string;
+  updatesLatestTag: string;
+  updatesClose: string;
+  updatesEntries: GameUpdateEntry[];
+  mobileControlsBtn: string;
+  mobileAttack: string;
+  mobileShoot: string;
+  mobileThrow: string;
+  mobileUseItem: string;
+  mobileInteract: string;
+  mobileExitCar: string;
+  mobileSprint: string;
+  mobileJump: string;
+  mobileCrouch: string;
+  mobileWheel: string;
+  mobileTalk: string;
+  mobileRegen: string;
+  mobileGas: string;
+  mobileBrake: string;
+  mobileHandbrake: string;
+  mobileSteerLeft: string;
+  mobileSteerRight: string;
+  mobilePhone: string;
+  mobileSurrender: string;
+  mobileTrash: string;
+}
+
+export interface GameUpdateEntry {
+  version: string;
+  isLatest?: boolean;
+  title: string;
+  items: string[];
 }
 
 export const LANGUAGE_OPTIONS: Array<{ code: LanguageCode; label: string }> = [
@@ -439,6 +494,12 @@ export const UI_STRINGS: Record<LanguageCode, UiStrings> = {
         subtitle: 'Encrypted uplink atop the Northeast Observatory spire pays $750 on override.',
         revealHint: 'Unlocks Side Mission: Sky City Relay',
       },
+      {
+        id: 'vid_trash',
+        title: 'Downtown Sanitation · Alley Route',
+        subtitle: '5 overloaded trash piles need hauling. Drive the green Garbage Truck or clear on foot.',
+        revealHint: 'Unlocks Side Mission: Trash Collection ($750)',
+      },
     ],
     sideMissionsTitle: 'Discovered Leads',
     missionWineTitle: 'Deliver Neon Lounge Wine to Ravenscroft Villa',
@@ -454,6 +515,7 @@ export const UI_STRINGS: Record<LanguageCode, UiStrings> = {
       coastal: { label: 'Riviera Linen', desc: 'Ocean-teal blazer & cream slacks' },
       trench: { label: 'Noir Trench', desc: 'Camel trench coat & detective fedora' },
       cyber: { label: 'Neon Techwear', desc: 'White armored shell & cyan visor' },
+      prisoner: { label: 'Prison Jumpsuit', desc: 'Standard Blackrock inmate orange' },
     },
     regenStages: {
       none: '',
@@ -471,6 +533,150 @@ export const UI_STRINGS: Record<LanguageCode, UiStrings> = {
       lockpick: { label: 'Car Lockpick', sub: 'Silent Entry' },
       phone: { label: 'Mobile Phone', sub: 'Time & Videos' },
     },
+    consumableNames: {
+      energy_drink: 'Volt Energy Drink',
+      bento_meal: 'Chef Bento Meal',
+      medkit: 'Trauma Medkit',
+      wine: 'Vintage Wine',
+    },
+    consumeBtn: 'Consume (U / LMB)',
+    equippedItemTag: 'Equipped in Hand',
+    promptCollectTrash: '[E] Collect Street Trash Bag (+$90)',
+    promptTruckCollectTrash: '[F] Compact Nearby Trash into Truck (+$90)',
+    missionTrashTitle: 'Downtown Trash Collection',
+    trashLabel: 'Trash Route',
+    menuSinglePlayer: 'Single-Player',
+    menuMultiplayer: 'Multiplayer',
+    menuRoomCodeLabel: 'Server Room',
+    menuOnlinePlayers: 'Online',
+    menuConnecting: 'Connecting...',
+    menuConnected: 'Live Sync Ready',
+    menuEnterMulti: 'Join Multiplayer City',
+    garbageTruckTag: 'Sanitation Garbage Truck',
+    promptCarjack: '[E] Pull Driver Out & Take Vehicle',
+    menuModeLabel: 'Realism & AI Mode',
+    menuModeClassic: 'Classic Old',
+    menuModeNew: 'New',
+    menuModeClassicDesc: 'Original stiff knees/elbows and classic NPC behavior.',
+    menuModeNewDesc: 'Articulated bones, head turns, car dodging, carjacking & fear surrender.',
+    updatesBtn: 'Updates',
+    updatesTitle: 'Game Updates & Patch Notes',
+    updatesSubtitle: 'Every major feature, district, cinematic, and gameplay refinement added to Neon Shadow.',
+    updatesLatestTag: 'Latest',
+    updatesClose: 'Close',
+    mobileControlsBtn: 'Mobile Pad',
+    mobileAttack: 'Attack',
+    mobileShoot: 'Fire',
+    mobileThrow: 'Kunai',
+    mobileUseItem: 'Use',
+    mobileInteract: 'Action',
+    mobileExitCar: 'Exit',
+    mobileSprint: 'Sprint',
+    mobileJump: 'Jump',
+    mobileCrouch: 'Crouch',
+    mobileWheel: 'Gear',
+    mobileTalk: 'Talk',
+    mobileRegen: 'Regen',
+    mobileGas: 'Gas',
+    mobileBrake: 'Brake',
+    mobileHandbrake: 'Drift',
+    mobileSteerLeft: 'Steer Left',
+    mobileSteerRight: 'Steer Right',
+    mobilePhone: 'Phone',
+    mobileSurrender: 'Surrender',
+    mobileTrash: 'Load',
+    updatesEntries: [
+      {
+        version: 'v1.9',
+        isLatest: true,
+        title: 'New Mode Realistic Gore, Wounds & Plane Boarding Intro',
+        items: [
+          'New Mode Exclusive: Injured NPCs keep persistent visible wounds and react by grabbing the exact area where they were shot or slashed.',
+          'Knife & kunai hit zones dictate bleed-out speed—severing an arm sends the NPC clutching their bleeding stump, while throat strikes drop them to the ground clutching their neck before a faster bleed-out death.',
+          'Witnesses who see a killing in New Mode turn their heads toward the scene, freeze briefly, walk briskly away, and break into a run.',
+          'Added a new wanted plane-boarding intro in New Mode: you sit with arms behind your head as two police officers board, look slowly toward them, look away, then snap your gaze back startled while pulling your arms down and sitting upright.',
+        ],
+      },
+      {
+        version: 'v1.8',
+        isLatest: false,
+        title: 'Mobile Touch Controls & Driving Pad',
+        items: [
+          'Added full multi-touch mobile controls with an analog movement thumbstick, Sprint toggle, Jump, Crouch, Attack/Fire, Kunai throw, Interact, Weapon Wheel, Talk, Regen, Phone, and Surrender buttons.',
+          'Added dedicated touch-screen driving pedals (Gas, Brake/Reverse, Handbrake, Left/Right Steering, Exit Vehicle, and Garbage Truck Trash Load) plus swipe-to-look camera rotation.',
+          'Auto-detects touch devices and adds a Mobile Pad toggle button in the HUD so you can enable or hide touch buttons anytime.',
+        ],
+      },
+      {
+        version: 'v1.7',
+        title: 'Articulated Skeletons, Smarter AI & Classic/New Modes',
+        items: [
+          'Added Classic Old vs New mode selector on the Main Menu so you can toggle between the original pre-update behavior and all new realism upgrades.',
+          'New Mode expands character rigs with extra bones, heel-to-toe walk/sprint weight shifts, street-brawl guard & hook punches, hit flinches, and knockdown push-up get-up recovery.',
+          'Added carjack pull-out animation when taking occupied cars, oncoming vehicle dodging, expressive NPC-to-NPC street conversations, and weapon-aim prop drops with hands-up surrender.',
+        ],
+      },
+      {
+        version: 'v1.6',
+        title: 'Respawn Reliability & Updates Log',
+        items: [
+          'Fixed post-death Restart / Respawn so pressing Respawn, R, Enter, or Space cleanly rebuilds the city and restores full movement and visuals.',
+          'Protected persistent character and weather assets across world rebuilds and hardened render loop error recovery.',
+          'Added this in-game Updates & Patch Notes viewer accessible from both the Main Menu and live HUD.',
+        ],
+      },
+      {
+        version: 'v1.5',
+        title: 'Highway Chase Intro, Garbage Truck & Multiplayer',
+        items: [
+          'Added the highway pursuit intro: lean out the window to shoot a pursuing officer through fractured glass, veer their cruiser into another squad car, then switch to first-person as a garbage truck rescues you before impact.',
+          'Main Menu showcases the drivable Sanitation Garbage Truck alongside the knocked-away car, plus a 5-stop Downtown Trash Collection side mission.',
+          'Added Single-Player and WebSocket room-based Multiplayer mode plus Menu language switching.',
+        ],
+      },
+      {
+        version: 'v1.4',
+        title: 'Faster AI Voices, Prison Jumpsuit & Equippable Items',
+        items: [
+          'Accelerated AI NPC dialogue response streaming and faster voice playback.',
+          'Expanded Atelier Vex outfits with Riviera Linen, Noir Trench, Neon Techwear, and automatic orange Prisoner Jumpsuit inside gray-walled Blackrock Prison.',
+          'Made 24H SuperMart items (including Vintage Wine) equippable in hand and directly consumable for stamina, healing, and limb restoration.',
+        ],
+      },
+      {
+        version: 'v1.3',
+        title: 'Larger Maps, Refined Businesses & SuperMart Music',
+        items: [
+          'Significantly expanded Downtown, Solstice Coastline, Aether Sky City, and Blackrock Prison layouts.',
+          'Upgraded Obsidian Airport terminals, Meridian Bank, Hotel Vex, Atelier Vex, and storefronts with detailed interiors.',
+          'Added upbeat background music and interactive item purchasing inside 24H SuperMart plus new side contracts.',
+        ],
+      },
+      {
+        version: 'v1.2',
+        title: '6-Floor Hotel Elevator, Airport Flights, Police & Prison',
+        items: [
+          'Added a realistic 6-floor elevator to Hotel Vex, Police Precincts with bail & street-brawler companions, holding cells (1 star), and Blackrock Penitentiary (2+ stars) with survival needs and escape.',
+          'Added Obsidian International Airport flights to Solstice Coastline (with ocean body disposal) and Aether Sky City (with dramatic street-impact fall cinematics).',
+          'Added mid-air wanted hijacking on Flight 409 with fuselage integrity combat and explosive decompression cinematics.',
+        ],
+      },
+      {
+        version: 'v1.1',
+        title: 'Mobile Phone, Burglaries, Bar Wine & Living City',
+        items: [
+          'Added the Mobile Phone to your weapon wheel displaying live city time, weather, and underground intel videos.',
+          'Discovered burglary houses, trash collectors, perched and soaring birds, bar reserve wine delivery to Ravenscroft Villa, and struggling citizens you can help.',
+        ],
+      },
+      {
+        version: 'v1.0',
+        title: 'Stealth Sandbox, Anatomy Regeneration & Dynamic World',
+        items: [
+          'Launched open-world Downtown infiltration with destructible glass, slow-motion weapon wheel, lockpicking, dynamic weather, and 4-stage bone/flesh/skin/outfit regeneration.',
+        ],
+      },
+    ],
   },
   es: {
     langLabel: 'Idioma',
@@ -722,6 +928,12 @@ export const UI_STRINGS: Record<LanguageCode, UiStrings> = {
         subtitle: 'Anula la antena del observatorio flotante para cobrar $750.',
         revealHint: 'Revela Misión: Antena Celeste',
       },
+      {
+        id: 'vid_trash',
+        title: 'Saneamiento Urbano · Ruta de Basura',
+        subtitle: 'Hay 5 montones de basura en callejones. Conduce el camión verde o recógela a pie.',
+        revealHint: 'Revela Misión: Recogida de Basura ($750)',
+      },
     ],
     sideMissionsTitle: 'Pistas Descubiertas',
     missionWineTitle: 'Llevar Vino del Bar a Villa Ravenscroft',
@@ -737,6 +949,7 @@ export const UI_STRINGS: Record<LanguageCode, UiStrings> = {
       coastal: { label: 'Lino Riviera', desc: 'Blazer turquesa y pantalón claro' },
       trench: { label: 'Gabardina Noir', desc: 'Abrigo beige y sombrero fedora' },
       cyber: { label: 'Techwear Neón', desc: 'Armadura blanca y visor cian' },
+      prisoner: { label: 'Mono de Prisión', desc: 'Uniforme naranja de Blackrock' },
     },
     regenStages: {
       none: '',
@@ -754,6 +967,150 @@ export const UI_STRINGS: Record<LanguageCode, UiStrings> = {
       lockpick: { label: 'Ganzúa Coche', sub: 'Sin Alarma' },
       phone: { label: 'Teléfono Móvil', sub: 'Hora y Videos' },
     },
+    consumableNames: {
+      energy_drink: 'Bebida Volt',
+      bento_meal: 'Comida Bento',
+      medkit: 'Botiquín Médico',
+      wine: 'Vino Reserva',
+    },
+    consumeBtn: 'Consumir (U / Clic)',
+    equippedItemTag: 'Equipado en Mano',
+    promptCollectTrash: '[E] Recoger Bolsa de Basura (+$90)',
+    promptTruckCollectTrash: '[F] Cargar Basura al Camión (+$90)',
+    missionTrashTitle: 'Recogida de Basura Urbana',
+    trashLabel: 'Ruta Basura',
+    menuSinglePlayer: 'Un Jugador',
+    menuMultiplayer: 'Multijugador',
+    menuRoomCodeLabel: 'Sala',
+    menuOnlinePlayers: 'En Línea',
+    menuConnecting: 'Conectando...',
+    menuConnected: 'Sincronizado',
+    menuEnterMulti: 'Entrar en Multijugador',
+    garbageTruckTag: 'Camión de Basura',
+    promptCarjack: '[E] Sacar al Conductor y Tomar Coche',
+    menuModeLabel: 'Modo de Realismo e IA',
+    menuModeClassic: 'Clásico (Antiguo)',
+    menuModeNew: 'Nuevo',
+    menuModeClassicDesc: 'Rodillas y codos rígidos originales e IA clásica de ciudadanos.',
+    menuModeNewDesc: 'Esqueleto articulado, giros de cabeza, esquiva de coches, robo animado y rendición.',
+    updatesBtn: 'Novedades',
+    updatesTitle: 'Actualizaciones del Juego',
+    updatesSubtitle: 'Historial completo de mejoras, mapas, cinemáticas y sistemas añadidos.',
+    updatesLatestTag: 'Última',
+    updatesClose: 'Cerrar',
+    mobileControlsBtn: 'Táctil',
+    mobileAttack: 'Atacar',
+    mobileShoot: 'Disparar',
+    mobileThrow: 'Kunai',
+    mobileUseItem: 'Usar',
+    mobileInteract: 'Acción',
+    mobileExitCar: 'Salir',
+    mobileSprint: 'Esprintar',
+    mobileJump: 'Saltar',
+    mobileCrouch: 'Agachar',
+    mobileWheel: 'Armas',
+    mobileTalk: 'Hablar',
+    mobileRegen: 'Regen',
+    mobileGas: 'Acelerar',
+    mobileBrake: 'Frenar',
+    mobileHandbrake: 'Mano',
+    mobileSteerLeft: 'Girar Izquierda',
+    mobileSteerRight: 'Girar Derecha',
+    mobilePhone: 'Móvil',
+    mobileSurrender: 'Rendirse',
+    mobileTrash: 'Cargar',
+    updatesEntries: [
+      {
+        version: 'v1.9',
+        isLatest: true,
+        title: 'Modo Nuevo: Heridas Reales, Testigos e Intro del Avión',
+        items: [
+          'Exclusivo del Modo Nuevo: Los NPC heridos no mueren al instante; conservan heridas visibles y se agarran exactamente la zona donde reciben el impacto.',
+          'Los golpes con cuchillo o kunai definen la velocidad de desangrado: amputar un brazo hace que se lo sujeten mientras sangran abundantemente, y herir el cuello los derrumba agarrándose la garganta hasta morir más rápido.',
+          'Los testigos que presencian una muerte giran la cabeza, se detienen, caminan rápido y luego salen corriendo.',
+          'Nueva cinemática al subir a un avión estando buscado: apareces sentado con los brazos detrás de la cabeza cuando suben dos policías; los miras despacio, apartas la vista y luego vuelves la mirada sobresaltado bajando los brazos y sentándote recto.',
+        ],
+      },
+      {
+        version: 'v1.8',
+        isLatest: false,
+        title: 'Controles Táctiles para Móvil y Conducción',
+        items: [
+          'Añadidos controles táctiles completos con joystick analógico, Esprintar, Saltar, Agacharse, Atacar/Disparar, Kunai, Acción, Rueda de Armas, Hablar, Regenerar, Móvil y Rendirse.',
+          'Incluye pedales y dirección táctil para vehículos (Acelerar, Freno/Marcha atrás, Freno de mano, Girar, Salir y Cargar Basura) además de giro de cámara deslizando el dedo.',
+          'Detección automática en dispositivos táctiles y botón Táctil en el HUD para activar o ocultar los botones en cualquier momento.',
+        ],
+      },
+      {
+        version: 'v1.7',
+        title: 'Esqueleto Articulado, IA Mejorada y Modo Clásico / Nuevo',
+        items: [
+          'Selector en el Menú Principal entre Clásico (Antiguo) y Nuevo para elegir entre el comportamiento original y las mejoras realistas.',
+          'El modo Nuevo añade más huesos, caminata y sprint realistas con balanceo de cadera, guardia de pelea callejera, retroceso al impacto y animación de levantarse del suelo.',
+          'Incluye animación al sacar conductores del coche, esquiva de vehículos, charlas expresivas entre NPC y rendición soltando objetos al apuntarles.',
+        ],
+      },
+      {
+        version: 'v1.6',
+        title: 'Reinicio tras Morir y Registro de Actualizaciones',
+        items: [
+          'Corregido el botón de Reaparecer tras morir (también con R, Enter o Espacio) para reconstruir el mundo y recuperar el control sin fallos.',
+          'Protegidos los modelos persistentes del personaje y clima frente a reconstrucciones del mapa y mejorada la estabilidad del bucle gráfico.',
+          'Añadida esta sección de Actualizaciones accesible desde el Menú Principal y durante la partida.',
+        ],
+      },
+      {
+        version: 'v1.5',
+        title: 'Nueva Intro de Persecución, Camión de Basura y Multijugador',
+        items: [
+          'Nueva escena inicial: escapa de varias patrullas, asómate por la ventanilla para disparar al policía a través del cristal y observa el choque en cadena antes de ser salvado en primera persona por un camión de basura.',
+          'El Menú Principal muestra el Camión de Basura conducible junto al coche siniestrado e incluye misión secundaria de recogida de basura.',
+          'Añadido selector de idioma en el menú y modo Un Jugador o Multijugador con salas.',
+        ],
+      },
+      {
+        version: 'v1.4',
+        title: 'Respuestas NPC Rápidas, Traje Naranja y Objetos Equipables',
+        items: [
+          'Aceleradas las respuestas de diálogo IA con los NPC de la ciudad.',
+          'Más conjuntos en Atelier Vex y uniforme naranja automático dentro de los muros grises de la Prisión Blackrock.',
+          'Los artículos comprados en 24H SuperMart (incluido vino) ahora se equipan en la mano y se pueden consumir.',
+        ],
+      },
+      {
+        version: 'v1.3',
+        title: 'Mapas Más Grandes, Negocios Mejorados y Música en Tienda',
+        items: [
+          'Ampliado el tamaño del centro urbano, la costa, la ciudad en el cielo y la prisión.',
+          'Aeropuerto, banco, hotel y comercios rediseñados con mayor detalle realista y nuevas misiones secundarias.',
+          'Añadida música ambiental dentro del supermercado y sistema completo de compras.',
+        ],
+      },
+      {
+        version: 'v1.2',
+        title: 'Ascensor de 6 Pisos, Aeropuerto, Comisarías y Prisión',
+        items: [
+          'Ascensor realista de 6 plantas en Hotel Vex, comisarías con fianza y aliados, calabozo (1 estrella) y Prisión Blackrock (2+ estrellas) con necesidades y fuga.',
+          'Vuelos a Costa del Solsticio (con eliminación de cuerpos en el océano) y Ciudad en el Cielo (con cinemática de caída a la ciudad).',
+          'Secuencia aérea de tiroteo y explosión si embarcas en el avión con estrellas de búsqueda.',
+        ],
+      },
+      {
+        version: 'v1.1',
+        title: 'Teléfono Móvil, Robos en Casas, Vino y Ciudad Viva',
+        items: [
+          'Teléfono móvil en el inventario con hora, clima y videos para descubrir robos en casas y misiones secundarias.',
+          'Añadidos basureros, aves, cinemática de vino en el bar para entregar en la mansión, y ciudadanos sin dinero a los que ayudar.',
+        ],
+      },
+      {
+        version: 'v1.0',
+        title: 'Mundo Abierto Sigiloso y Regeneración Anatómica',
+        items: [
+          'Lanzamiento base con combates, vehículos, cristales destructibles, rueda de armas en cámara lenta y regeneración en 4 fases.',
+        ],
+      },
+    ],
   },
   fr: {
     langLabel: 'Langue',
@@ -1005,6 +1362,12 @@ export const UI_STRINGS: Record<LanguageCode, UiStrings> = {
         subtitle: 'Prenez le contrôle du relais de l’observatoire pour 750 $.',
         revealHint: 'Révèle Mission : Relais Céleste',
       },
+      {
+        id: 'vid_trash',
+        title: 'Voirie Urbaine · Tournée Déchets',
+        subtitle: '5 tas de déchets à ramasser en ville avec le camion benne ou à pied.',
+        revealHint: 'Révèle Mission : Collecte de Déchets (750 $)',
+      },
     ],
     sideMissionsTitle: 'Pistes Découvertes',
     missionWineTitle: 'Livrer le Vin du Bar à la Villa Ravenscroft',
@@ -1020,6 +1383,7 @@ export const UI_STRINGS: Record<LanguageCode, UiStrings> = {
       coastal: { label: 'Lin Riviera', desc: 'Veste sarcelle & pantalon crème' },
       trench: { label: 'Trench Noir', desc: 'Imperméable beige & feutre' },
       cyber: { label: 'Techwear Néon', desc: 'Armure blanche & visière cyan' },
+      prisoner: { label: 'Tenue de Prisonnier', desc: 'Combinaison orange Blackrock' },
     },
     regenStages: {
       none: '',
@@ -1037,6 +1401,148 @@ export const UI_STRINGS: Record<LanguageCode, UiStrings> = {
       lockpick: { label: 'Outil Auto', sub: 'Crochetage' },
       phone: { label: 'Téléphone', sub: 'Heure & Vidéos' },
     },
+    consumableNames: {
+      energy_drink: 'Boisson Volt',
+      bento_meal: 'Repas Bento',
+      medkit: 'Kit Médical',
+      wine: 'Vin Millésimé',
+    },
+    consumeBtn: 'Consommer (U / Clic)',
+    equippedItemTag: 'En Main',
+    promptCollectTrash: '[E] Ramasser le Sac Poubelle (+90 $)',
+    promptTruckCollectTrash: '[F] Charger les Ordures dans le Camion (+90 $)',
+    missionTrashTitle: 'Collecte des Déchets Urbains',
+    trashLabel: 'Tournée Déchets',
+    menuSinglePlayer: 'Un Joueur',
+    menuMultiplayer: 'Multijoueur',
+    menuRoomCodeLabel: 'Salon',
+    menuOnlinePlayers: 'En Ligne',
+    menuConnecting: 'Connexion...',
+    menuConnected: 'Synchronisé',
+    menuEnterMulti: 'Rejoindre le Multijoueur',
+    garbageTruckTag: 'Camion Poubelle',
+    promptCarjack: '[E] Éjecter le Conducteur & Voler le Véhicule',
+    menuModeLabel: 'Mode Réalisme & IA',
+    menuModeClassic: 'Classique (Ancien)',
+    menuModeNew: 'Nouveau',
+    menuModeClassicDesc: 'Genoux et coudes rigides d’origine et comportement PNJ classique.',
+    menuModeNewDesc: 'Os articulés, rotation de tête, esquive auto, carjacking animé & reddition.',
+    updatesBtn: 'Mises à jour',
+    updatesTitle: 'Mises à Jour du Jeu',
+    updatesSubtitle: 'Toutes les fonctionnalités, cartes, cinématiques et améliorations ajoutées au fil des versions.',
+    updatesLatestTag: 'Dernière',
+    updatesClose: 'Fermer',
+    mobileControlsBtn: 'Tactile',
+    mobileAttack: 'Attaquer',
+    mobileShoot: 'Tirer',
+    mobileThrow: 'Kunai',
+    mobileUseItem: 'Utiliser',
+    mobileInteract: 'Action',
+    mobileExitCar: 'Sortir',
+    mobileSprint: 'Sprinter',
+    mobileJump: 'Sauter',
+    mobileCrouch: 'Accroupi',
+    mobileWheel: 'Armes',
+    mobileTalk: 'Parler',
+    mobileRegen: 'Régén',
+    mobileGas: 'Gaz',
+    mobileBrake: 'Frein',
+    mobileHandbrake: 'Frein M',
+    mobileSteerLeft: 'Tourner à Gauche',
+    mobileSteerRight: 'Tourner à Droite',
+    mobilePhone: 'Tél.',
+    mobileSurrender: 'Rendre',
+    mobileTrash: 'Charger',
+    updatesEntries: [
+      {
+        version: 'v1.9',
+        isLatest: true,
+        title: 'Mode Nouveau : Blessures Réalistes, Témoins & Scène d’Avion',
+        items: [
+          'Exclusif au Mode Nouveau : Les PNJ blessés gardent des plaies visibles et saisissent la zone exacte touchée par les balles ou les lames.',
+          'La vitesse d’hémorragie dépend de la zone frappée au couteau : sectionner un bras fait saigner abondamment le moignon saisi par la victime, tandis qu’un coup à la gorge l’effondre en tenant son cou jusqu’à une mort rapide.',
+          'Les témoins tournent la tête vers le crime, s’arrêtent brièvement, marchent d’un pas rapide puis se mettent à courir.',
+          'Nouvelle cinématique d’embarquement recherché en avion : assis les mains derrière la tête à l’arrivée de deux policiers, vous les regardez lentement, détournez le regard puis tournez vivement la tête l’air surpris en abaissant les bras et en vous redressant.',
+        ],
+      },
+      {
+        version: 'v1.8',
+        isLatest: false,
+        title: 'Commandes Tactiles Mobiles & Conduite',
+        items: [
+          'Ajout des commandes tactiles multi-touch : joystick analogique, Sprint, Sauter, S’accroupir, Attaquer/Tirer, Kunai, Action, Roue d’armes, Parler, Régénération, Téléphone et Reddition.',
+          'Commandes de conduite dédiées (Accélérateur, Frein/Marche arrière, Frein à main, Direction gauche/droite, Sortir et Charger les ordures) avec rotation caméra au doigt.',
+          'Détection automatique sur mobile et bouton Tactile dans le HUD pour afficher ou masquer les boutons à tout moment.',
+        ],
+      },
+      {
+        version: 'v1.7',
+        title: 'Squelettes Articulés, IA Avancée & Modes Classique / Nouveau',
+        items: [
+          'Sélecteur Classique (Ancien) ou Nouveau au menu principal pour basculer entre la version d’origine et le réalisme avancé.',
+          'Le mode Nouveau ajoute marche/sprint naturels avec déhanchement, garde de boxe, coups télégraphiés, recul aux chocs et relèvement après chute.',
+          'Ajoute l’animation d’éjection du conducteur, l’esquive des voitures, les discussions gestuelles entre PNJ et la reddition mains en l’air.',
+        ],
+      },
+      {
+        version: 'v1.6',
+        title: 'Correction du Redémarrage & Journal des Mises à Jour',
+        items: [
+          'Correction complète du bouton Réapparaître après la mort (et raccourcis R, Entrée ou Espace) pour relancer la partie proprement.',
+          'Protection des ressources persistantes du personnage et de la météo lors des reconstructions de carte.',
+          'Ajout de cette section Mises à Jour accessible depuis le Menu Principal et le HUD en jeu.',
+        ],
+      },
+      {
+        version: 'v1.5',
+        title: 'Nouvelle Intro Course-Poursuite, Camion Poubelle & Multijoueur',
+        items: [
+          'Nouvelle cinématique d’intro : tirez sur un policier à travers la vitre, provoquez un carambolage puis soyez sauvé en vue FPS par un camion poubelle avant le mur.',
+          'Le menu affiche le camion benne conduisible, la voiture accidentée, la sélection de langue et le mode Solo ou Multijoueur.',
+          'Ajout d’une mission secondaire de collecte des déchets en ville.',
+        ],
+      },
+      {
+        version: 'v1.4',
+        title: 'Réponses PNJ Accélérées, Tenue Orange & Objets Équipables',
+        items: [
+          'Réponses vocales et textuelles des PNJ nettement plus rapides.',
+          'Nouvelles tenues à l’Atelier Vex et combinaison orange automatique dans les murs gris de la prison Blackrock.',
+          'Les articles du SuperMart (dont le vin) s’équipent en main et se consomment directement.',
+        ],
+      },
+      {
+        version: 'v1.3',
+        title: 'Cartes Agrandies, Commerces Réalistes & Musique en Magasin',
+        items: [
+          'Agrandissement de toutes les cartes, du centre-ville jusqu’à la Cité dans le Ciel et la prison.',
+          'Aéroport et commerces retravaillés avec musique d’ambiance et achats complets au supermarché.',
+        ],
+      },
+      {
+        version: 'v1.2',
+        title: 'Ascenseur 6 Étages, Aéroport, Police & Prison Blackrock',
+        items: [
+          'Ascenseur réaliste 6 étages à l’Hôtel Vex, commissariat avec libération d’alliés, cellule (1 étoile) et prison Blackrock (2+ étoiles).',
+          'Vols vers la Côte Solstice (corps jetés dans l’océan) et la Cité Céleste (cinématique de chute fatale), plus incident en plein vol si vous êtes recherché.',
+        ],
+      },
+      {
+        version: 'v1.1',
+        title: 'Téléphone Mobile, Cambriolages, Vin du Bar & Vie Urbaine',
+        items: [
+          'Téléphone portable affichant heure, météo et vidéos révélant missions annexes et maisons à cambrioler.',
+          'Ajout des éboueurs, oiseaux, livraison de vin à l’homme en costume et citoyens sans argent à aider.',
+        ],
+      },
+      {
+        version: 'v1.0',
+        title: 'Infiltration Urbaine & Régénération Anatomique',
+        items: [
+          'Version initiale avec ville ouverte, vitres destructibles, roue d’armes au ralenti et régénération en 4 étapes.',
+        ],
+      },
+    ],
   },
   ja: {
     langLabel: '言語',
@@ -1288,6 +1794,12 @@ export const UI_STRINGS: Record<LanguageCode, UiStrings> = {
         subtitle: '北東の天文台タワー頂上の端末を奪取すると$750獲得。',
         revealHint: 'サブミッション解放: 天空中継器攻略',
       },
+      {
+        id: 'vid_trash',
+        title: '都市清掃ルート · ゴミ回収依頼',
+        subtitle: '市内5箇所のゴミ袋を清掃車（ゴミ収集車）または徒歩で回収しよう。',
+        revealHint: 'サブミッション解放: ゴミ収集ミッション ($750)',
+      },
     ],
     sideMissionsTitle: '発見済み依頼',
     missionWineTitle: 'バーのワインを北西の豪邸へ届ける',
@@ -1303,6 +1815,7 @@ export const UI_STRINGS: Record<LanguageCode, UiStrings> = {
       coastal: { label: 'リビエラリネン', desc: '青緑ジャケット＆リゾートパンツ' },
       trench: { label: '探偵トレンチ', desc: 'キャメルコート＆中折れ帽' },
       cyber: { label: 'ネオンテック', desc: '白装甲フード＆シアンバイザー' },
+      prisoner: { label: '囚人服', desc: 'ブラックロック刑務所オレンジ作業着' },
     },
     regenStages: {
       none: '',
@@ -1320,6 +1833,147 @@ export const UI_STRINGS: Record<LanguageCode, UiStrings> = {
       lockpick: { label: '解錠ツール', sub: '静音ピッキング' },
       phone: { label: 'スマートフォン', sub: '時刻・天気・動画' },
     },
+    consumableNames: {
+      energy_drink: 'ボルト・ドリンク',
+      bento_meal: '特製弁当',
+      medkit: '救急キット',
+      wine: '特選ワイン',
+    },
+    consumeBtn: '使用する (U / クリック)',
+    equippedItemTag: '手に装備中',
+    promptCollectTrash: '[E] 路上のゴミ袋を回収 (+$90)',
+    promptTruckCollectTrash: '[F] 収集車で近くのゴミを積み込む (+$90)',
+    missionTrashTitle: 'ダウンタウン・ゴミ回収ルート',
+    trashLabel: 'ゴミ回収',
+    menuSinglePlayer: 'シングルプレイヤー',
+    menuMultiplayer: 'マルチプレイヤー',
+    menuRoomCodeLabel: 'ルーム',
+    menuOnlinePlayers: '接続中',
+    menuConnecting: '接続中...',
+    menuConnected: 'リアルタイム接続中',
+    menuEnterMulti: 'マルチプレイヤーで街へ',
+    garbageTruckTag: 'ゴミ収集車',
+    promptCarjack: '[E] 運転手を引きずり出して車を奪う',
+    menuModeLabel: 'リアリティ＆AIモード',
+    menuModeClassic: 'クラシック (旧仕様)',
+    menuModeNew: '新仕様 (リアル)',
+    menuModeClassicDesc: '膝・肘が曲がらない従来の挙動とクラシックNPC仕様。',
+    menuModeNewDesc: '骨格追加・肘膝関節・首振り・車両回避・引きずり出し・銃撃降伏。',
+    updatesBtn: 'アップデート',
+    updatesTitle: 'ゲームアップデート履歴',
+    updatesSubtitle: 'これまで追加された機能・マップ・演出・改善のすべての更新内容一覧です。',
+    updatesLatestTag: '最新',
+    updatesClose: '閉じる',
+    mobileControlsBtn: 'モバイル操作',
+    mobileAttack: '攻撃',
+    mobileShoot: '射撃',
+    mobileThrow: 'クナイ',
+    mobileUseItem: '使用',
+    mobileInteract: '決定',
+    mobileExitCar: '降りる',
+    mobileSprint: 'ダッシュ',
+    mobileJump: 'ジャンプ',
+    mobileCrouch: 'しゃがむ',
+    mobileWheel: '武器',
+    mobileTalk: '会話',
+    mobileRegen: '再生',
+    mobileGas: 'アクセル',
+    mobileBrake: 'ブレーキ',
+    mobileHandbrake: 'サイド',
+    mobileSteerLeft: '左ステア',
+    mobileSteerRight: '右ステア',
+    mobilePhone: 'スマホ',
+    mobileSurrender: '降伏',
+    mobileTrash: '回収',
+    updatesEntries: [
+      {
+        version: 'v1.9',
+        isLatest: true,
+        title: '新モード専用：リアル出血・部位損傷＆機内イベント刷新',
+        items: [
+          '新モード限定：負傷したNPCは即死せず傷跡が残り、撃たれたり斬られたりした部位を手で押さえて反応します。',
+          'ナイフ・クナイの命中部位に応じて失血速度が変化。腕を切断すると断端を押さえて大量出血し、首を狙うと喉を押さえて地面に崩れ落ち、激しく出血して素早く絶命します。',
+          '殺害を目撃したNPCは現場へ首を向け、一度立ち止まってから早足で離れ、その後全力で走り出します。',
+          '手配中に飛行機へ搭乗する際の演出を刷新：頭の後ろで腕を組んで座席に座っているところに警官2名が乗り込み、ゆっくり目を向けた後に視線をそらし、ハッと驚いたように視線を戻して腕を下ろし背筋を伸ばします。',
+        ],
+      },
+      {
+        version: 'v1.8',
+        isLatest: false,
+        title: 'モバイル向けタッチ操作ボタン追加',
+        items: [
+          '仮想アナログスティック、ダッシュ切替、ジャンプ、しゃがみ、攻撃/射撃、クナイ投擲、アクション、武器ホイール、会話、再生、スマホ、降伏ボタンを追加。',
+          '運転時は左右ステア・アクセル・ブレーキ/後退・サイドブレーキ・降車・ゴミ回収ボタンを表示し、画面スワイプでカメラ回転に対応。',
+          'タッチ端末を自動検出するほか、HUD右上の「モバイル操作」ボタンでいつでも表示を切り替えられます。',
+        ],
+      },
+      {
+        version: 'v1.7',
+        title: '関節骨格・高機能NPC＆クラシック／新モード切替',
+        items: [
+          'メニュー画面に「クラシック（旧仕様）」と「新仕様（リアル）」の切替ボタンを追加。',
+          '新仕様では腰の体重移動を伴う歩行・ダッシュ、構えからのフック＆ストレート、被弾リアクション、転倒後の起き上がりモーションを実装。',
+          '運転手を引きずり出す車奪取アニメーション、車両回避AI、身振り手振り付きNPC会話、武器を向けた際の所持品ドロップ＆両手上げ降伏を実装。',
+        ],
+      },
+      {
+        version: 'v1.6',
+        title: '死亡後のリスタート修正＆アップデート一覧追加',
+        items: [
+          '死亡画面で「リスタート / 再出撃」を押しても反応しない問題を修正し、ボタンおよび R / Enter / Space キーで確実に再開できるようにしました。',
+          'マップ再構築時のキャラクターや天候データの誤破棄を防ぎ、描画ループの復旧性を強化しました。',
+          'メインメニューおよびプレイ中のHUDから閲覧できるアップデート履歴画面を追加しました。',
+        ],
+      },
+      {
+        version: 'v1.5',
+        title: '新イントロ追跡劇・ゴミ収集車＆マルチプレイヤー',
+        items: [
+          '窓を開けて追跡中の警官をガラス越しに撃ち抜き、パトカー同士が激突した後、一人称視点で壁衝突直前にゴミ収集車に救われる新イントロを実装。',
+          'メインメニュー背景に運転可能なゴミ収集車と大破車両を配置し、言語選択・シングル/マルチプレイ切替とゴミ回収ミッションを追加。',
+        ],
+      },
+      {
+        version: 'v1.4',
+        title: 'NPC応答高速化・囚人服＆アイテム装備消費',
+        items: [
+          'NPCとのAI会話レスポンスを高速化しました。',
+          '新衣装を複数追加し、ブラックロック刑務所ではグレーの壁とオレンジ色の囚人服が自動適用されるように改善。',
+          'スーパーで購入したワイン等のアイテムを手に装備して直接消費できるようになりました。',
+        ],
+      },
+      {
+        version: 'v1.3',
+        title: '全マップ拡張・リアルな施設内装＆スーパーBGM',
+        items: [
+          '市街地・海岸・天空都市・刑務所の全エリアを拡張し、追加サブミッションを実装。',
+          '空港や各店舗の建築ディテールを強化し、24Hスーパーマーケット内の店内BGMと購入機能を追加。',
+        ],
+      },
+      {
+        version: 'v1.2',
+        title: '6階建てエレベーター・空港・警察署＆刑務所マップ',
+        items: [
+          'ホテルのリアルな6階エレベーター、全マップの警察署（保釈・仲間化）、手配度に応じた留置場と大型マップ「ブラックロック刑務所」を追加。',
+          '海岸マップ（海への遺体遺棄）や天空都市（高所落下シネマティック）、手配状態での飛行機搭乗時ハイジャック銃撃戦と爆散演出を実装。',
+        ],
+      },
+      {
+        version: 'v1.1',
+        title: 'スマートフォン・空き巣・バーのワイン＆生活感強化',
+        items: [
+          '時刻・天気・動画視聴で空き巣先やサブミッションが判明するスマホを武器ホイールに追加。',
+          'ゴミ収集作業員、鳥、バーのワイン演出と豪邸への配達報酬、困窮市民への寄付イベントを実装。',
+        ],
+      },
+      {
+        version: 'v1.0',
+        title: 'ステルス都市アクション＆4段階再生システム',
+        items: [
+          'オープンワールド潜入、スローモーション武器ホイール、破壊可能ガラス、骨格から衣装まで再生する4段階再生システムを公開。',
+        ],
+      },
+    ],
   },
 };
 
@@ -1400,6 +2054,17 @@ export const VOICE_TEXT_BY_LANG: Partial<
     ocean_dump_line: 'La marea se llevará cualquier rastro.',
     shop_buy_thanks: 'Compra confirmada. Que pase buen día en 24H SuperMart.',
     mission_complete_voice: 'Objetivo secundario cumplido. Pago transferido.',
+    intro_chase_shot: 'Un tiro por el retrovisor... ¡toma esto!',
+    intro_saved_p2: '¡Aguanta! Te saqué justo a tiempo del muro.',
+    trash_pickup: 'Basura cargada al camión compactador.',
+    trash_complete: 'Ruta de limpieza completada. Bonificación transferida.',
+    consume_item: 'Buen provecho. Recuperando fuerzas al instante.',
+    npc_surrender: '¡No dispares! ¡Lo suelto todo—manos arriba!',
+    npc_dodge_car: '¡Cuidado, quítate de ahí—viene un coche directo!',
+    npc_social_1: '¿Escuchaste las sirenas cerca del distrito central esta noche?',
+    npc_social_2: 'Sí, la avenida está movida. Mejor andar con ojo.',
+    carjack_yank: '¡Fuera del coche ahora mismo!',
+    carjack_driver: '¡Eh—no me toques! ¡Qué haces?!',
   },
   fr: {
     assassin_intro:
@@ -1461,6 +2126,17 @@ export const VOICE_TEXT_BY_LANG: Partial<
     ocean_dump_line: 'L’océan effacera toute trace.',
     shop_buy_thanks: 'Merci pour votre achat chez 24H SuperMart.',
     mission_complete_voice: 'Mission secondaire terminée. Prime transférée.',
+    intro_chase_shot: 'Plein pare-brise arrière... un poursuivant de moins.',
+    intro_saved_p2: 'Tiens bon ! J’ai bloqué ta voiture juste avant le mur.',
+    trash_pickup: 'Ordures chargées dans le camion benne.',
+    trash_complete: 'Tournée terminée. Prime versée.',
+    consume_item: 'Bien meilleur. Énergie restaurée.',
+    npc_surrender: 'Tirez pas ! Je lâche tout—les mains en l’air !',
+    npc_dodge_car: 'Attention ! Poussez-vous de la route !',
+    npc_social_1: 'Vous avez entendu les sirènes vers le centre ce soir ?',
+    npc_social_2: 'Oui, la nuit s’annonce agitée. Restons prudents.',
+    carjack_yank: 'Sors de cette caisse tout de suite !',
+    carjack_driver: 'Hé—lâche-moi ! Qu’est-ce que tu fais ?!',
   },
   ja: {
     assassin_intro: 'ターゲットは市内だ。気配を消して近づけ。',
@@ -1521,5 +2197,16 @@ export const VOICE_TEXT_BY_LANG: Partial<
     ocean_dump_line: '波が証拠をすべて消し去ってくれる。',
     shop_buy_thanks: 'お買い上げありがとうございます。またのご来店を。',
     mission_complete_voice: 'サブミッション完了。報酬の送金を確認した。',
+    intro_chase_shot: 'バックミラー越しに一発だ…これで追跡は終わりだ。',
+    intro_saved_p2: 'しっかり掴まれ！壁に激突する寸前で止めてやったぜ。',
+    trash_pickup: '路上のゴミを収集車のホッパーに積み込んだ。',
+    trash_complete: '都市清掃ルート完了。特別報酬を受け取った。',
+    consume_item: 'いい気分だ。体力と気力が一気に戻った。',
+    npc_surrender: '撃たないでくれ！全部置いて両手を上げる！',
+    npc_dodge_car: '危ないっ！車が突っ込んでくるぞ！',
+    npc_social_1: '今夜、大通りのサイレン聞いたか？何があったんだろうな。',
+    npc_social_2: 'ああ、物騒な夜だな。気をつけて帰ろう。',
+    carjack_yank: '車から降りろ！今すぐだ！',
+    carjack_driver: 'おい、離せ！何をするんだ！',
   },
 };

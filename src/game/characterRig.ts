@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import type { LimbId, LimbStatus, NpcRole, OutfitId, WeaponId } from '../types/game';
+import type { ConsumableItemId, LimbId, LimbStatus, NpcRole, OutfitId, WeaponId } from '../types/game';
 import type { ProceduralTextureSet } from './textures';
 
 export interface AnatomicalLimbRig {
@@ -9,6 +9,11 @@ export interface AnatomicalLimbRig {
   fleshGroup: THREE.Group;
   skinGroup: THREE.Group;
   clothGroup: THREE.Group;
+  lowerBoneGroup: THREE.Group;
+  lowerFleshGroup: THREE.Group;
+  lowerSkinGroup: THREE.Group;
+  lowerClothGroup: THREE.Group;
+  distalPivot: THREE.Group;
   stumpGroup: THREE.Group;
   fractureRing: THREE.Mesh;
   lowerPivot: THREE.Group;
@@ -28,7 +33,10 @@ export interface ClothPanelState {
 export interface AssassinRig {
   root: THREE.Group;
   pelvis: THREE.Group;
+  waistPivot: THREE.Group;
   torsoPivot: THREE.Group;
+  chestPivot: THREE.Group;
+  neckPivot: THREE.Group;
   headPivot: THREE.Group;
   torsoBones: THREE.Group;
   torsoFlesh: THREE.Group;
@@ -45,6 +53,9 @@ export interface AssassinRig {
     lockpick: THREE.Group;
     phone: THREE.Group;
     wineBottle: THREE.Group;
+    energyDrink: THREE.Group;
+    bentoBox: THREE.Group;
+    medkit: THREE.Group;
   };
   outfitVisuals: {
     clothMat: THREE.MeshPhysicalMaterial;
@@ -65,21 +76,47 @@ export interface AssassinRig {
   disposables: Array<{ dispose: () => void }>;
 }
 
+export type NpcHitZone =
+  | 'head'
+  | 'neck'
+  | 'torso'
+  | 'leftArm'
+  | 'rightArm'
+  | 'leftLeg'
+  | 'rightLeg';
+
 export interface NpcRig {
   root: THREE.Group;
   bodyPivot: THREE.Group;
+  spinePivot: THREE.Group;
+  neckPivot: THREE.Group;
   head: THREE.Group;
   leftArm: THREE.Group;
   rightArm: THREE.Group;
   leftForearm: THREE.Group;
   rightForearm: THREE.Group;
+  leftWrist: THREE.Group;
+  rightWrist: THREE.Group;
+  leftArmStump: THREE.Group;
+  rightArmStump: THREE.Group;
   leftLeg: THREE.Group;
   rightLeg: THREE.Group;
   leftKnee: THREE.Group;
   rightKnee: THREE.Group;
+  leftAnkle: THREE.Group;
+  rightAnkle: THREE.Group;
+  wounds: {
+    neck: THREE.Mesh;
+    torso: THREE.Mesh;
+    leftArm: THREE.Mesh;
+    rightArm: THREE.Mesh;
+    leftLeg: THREE.Mesh;
+    rightLeg: THREE.Mesh;
+  };
   weaponGroup: THREE.Group;
   phoneMesh: THREE.Mesh;
   posterMesh: THREE.Mesh;
+  heldBag: THREE.Mesh | null;
   alertRing: THREE.Mesh;
   muzzleFlash: THREE.Mesh;
   contactShadow: THREE.Mesh;
@@ -536,16 +573,39 @@ export function createAssassinRig(textures: ProceduralTextureSet): AssassinRig {
   pelvis.add(belt);
   disposables.push(pelvisMeshGeo, beltGeo);
 
+  const waistPivot = new THREE.Group();
+  waistPivot.position.y = 0.08;
+  pelvis.add(waistPivot);
+
   const torsoPivot = new THREE.Group();
-  torsoPivot.position.y = 0.08;
-  pelvis.add(torsoPivot);
+  torsoPivot.position.y = 0;
+  waistPivot.add(torsoPivot);
+
+  const chestPivot = new THREE.Group();
+  chestPivot.position.y = 0.28;
+  torsoPivot.add(chestPivot);
 
   const torsoBones = new THREE.Group();
-  const spineGeo = new THREE.CylinderGeometry(0.042, 0.052, 0.54, 10);
+  const spineGeo = new THREE.CylinderGeometry(0.042, 0.052, 0.56, 10);
   const spine = new THREE.Mesh(spineGeo, boneMat);
-  spine.position.set(0, 0.27, -0.05);
+  spine.position.set(0, 0.28, -0.05);
   torsoBones.add(spine);
   disposables.push(spineGeo);
+
+  // Clavicle, scapula & cervical vertebrae skeletal bones
+  const clavicleGeo = new THREE.CylinderGeometry(0.018, 0.02, 0.23, 8);
+  clavicleGeo.rotateZ(Math.PI / 2);
+  const leftClavicle = new THREE.Mesh(clavicleGeo, boneMat);
+  leftClavicle.position.set(0.125, 0.5, 0.035);
+  leftClavicle.rotation.y = 0.14;
+  const rightClavicle = new THREE.Mesh(clavicleGeo, boneMat);
+  rightClavicle.position.set(-0.125, 0.5, 0.035);
+  rightClavicle.rotation.y = -0.14;
+  const neckVertebraGeo = new THREE.CylinderGeometry(0.028, 0.032, 0.12, 8);
+  const neckVertebra = new THREE.Mesh(neckVertebraGeo, boneMat);
+  neckVertebra.position.set(0, 0.59, -0.02);
+  torsoBones.add(leftClavicle, rightClavicle, neckVertebra);
+  disposables.push(clavicleGeo, neckVertebraGeo);
 
   const ribGeo = new THREE.TorusGeometry(0.15, 0.02, 8, 16, Math.PI * 1.45);
   for (let r = 0; r < 4; r++) {
@@ -650,7 +710,11 @@ export function createAssassinRig(textures: ProceduralTextureSet): AssassinRig {
     });
   }
 
-  // Head with switchable disguise headwear (Hood/Mask vs Cap vs Hair+Shades)
+  // Neck pivot + Head with switchable disguise headwear (Hood/Mask vs Cap vs Hair+Shades)
+  const neckPivot = new THREE.Group();
+  neckPivot.position.y = 0.56;
+  torsoPivot.add(neckPivot);
+
   const headPivot = buildRealisticHeadGroup(
     faceMat,
     skinMat,
@@ -660,8 +724,8 @@ export function createAssassinRig(textures: ProceduralTextureSet): AssassinRig {
     null,
     disposables,
   );
-  headPivot.position.y = 0.56;
-  torsoPivot.add(headPivot);
+  headPivot.position.y = 0;
+  neckPivot.add(headPivot);
 
   // Top hair mesh is the last child added by buildRealisticHeadGroup when neither cap nor hood is enabled
   const topHair = headPivot.children[headPivot.children.length - 1] as THREE.Mesh;
@@ -831,56 +895,81 @@ export function createAssassinRig(textures: ProceduralTextureSet): AssassinRig {
     const growthRoot = new THREE.Group();
     pivot.add(growthRoot);
 
+    const lowerPivot = new THREE.Group();
+    lowerPivot.position.y = -upperLen;
+    growthRoot.add(lowerPivot);
+
     const boneGroup = new THREE.Group();
+    const shoulderHipBoneGeo = new THREE.SphereGeometry(baseRad * 0.68, 10, 8);
+    const shoulderHipBone = new THREE.Mesh(shoulderHipBoneGeo, boneMat);
     const upperBoneGeo = createBoneShaftGeometry(upperLen, baseRad * 0.55);
     const upperBone = new THREE.Mesh(upperBoneGeo, boneMat);
     const jointBoneGeo = new THREE.SphereGeometry(baseRad * 0.65, 10, 8);
     const jointBone = new THREE.Mesh(jointBoneGeo, boneMat);
     jointBone.position.y = -upperLen;
+    boneGroup.add(shoulderHipBone, upperBone, jointBone);
+    disposables.push(shoulderHipBoneGeo, upperBoneGeo, jointBoneGeo);
+    growthRoot.add(boneGroup);
+
+    const lowerBoneGroup = new THREE.Group();
     const lowerBoneGeo = createBoneShaftGeometry(lowerLen, baseRad * 0.48);
     const lowerBone = new THREE.Mesh(lowerBoneGeo, boneMat);
-    lowerBone.position.y = -upperLen;
-    boneGroup.add(upperBone, jointBone, lowerBone);
-    disposables.push(upperBoneGeo, jointBoneGeo, lowerBoneGeo);
-    growthRoot.add(boneGroup);
+    const distalBoneGeo = new THREE.SphereGeometry(baseRad * 0.5, 8, 6);
+    const distalBone = new THREE.Mesh(distalBoneGeo, boneMat);
+    distalBone.position.y = -lowerLen;
+    lowerBoneGroup.add(lowerBone, distalBone);
+    disposables.push(lowerBoneGeo, distalBoneGeo);
+    lowerPivot.add(lowerBoneGroup);
 
     const fleshGroup = new THREE.Group();
     const upperFleshGeo = createMuscleGeometry(upperLen, baseRad * 0.98);
     const upperFlesh = new THREE.Mesh(upperFleshGeo, fleshMat);
+    fleshGroup.add(upperFlesh);
+    disposables.push(upperFleshGeo);
+    growthRoot.add(fleshGroup);
+
+    const lowerFleshGroup = new THREE.Group();
     const lowerFleshGeo = createMuscleGeometry(lowerLen, baseRad * 0.88);
     const lowerFlesh = new THREE.Mesh(lowerFleshGeo, fleshMat);
-    lowerFlesh.position.y = -upperLen;
-    fleshGroup.add(upperFlesh, lowerFlesh);
-    disposables.push(upperFleshGeo, lowerFleshGeo);
-    growthRoot.add(fleshGroup);
+    lowerFleshGroup.add(lowerFlesh);
+    disposables.push(lowerFleshGeo);
+    lowerPivot.add(lowerFleshGroup);
 
     const skinGroup = new THREE.Group();
     const upperSkinGeo = isArm
       ? createContouredUpperArmGeo(upperLen)
       : createContouredThighGeo(upperLen);
     const upperSkin = new THREE.Mesh(upperSkinGeo, skinMat);
+    skinGroup.add(upperSkin);
+    disposables.push(upperSkinGeo);
+    growthRoot.add(skinGroup);
+
+    const lowerSkinGroup = new THREE.Group();
     const lowerSkinGeo = isArm
       ? createContouredForearmGeo(lowerLen)
       : createContouredCalfGeo(lowerLen);
     const lowerSkin = new THREE.Mesh(lowerSkinGeo, skinMat);
-    lowerSkin.position.y = -upperLen;
-    skinGroup.add(upperSkin, lowerSkin);
-    disposables.push(upperSkinGeo, lowerSkinGeo);
+    lowerSkinGroup.add(lowerSkin);
+    disposables.push(lowerSkinGeo);
+
+    const distalPivot = new THREE.Group();
+    distalPivot.position.y = -lowerLen;
 
     if (isArm) {
       const hand = buildRealisticHandGroup(skinMat, null, side, disposables);
-      hand.position.y = -upperLen - lowerLen;
-      skinGroup.add(hand);
+      hand.position.y = -lowerLen;
+      lowerSkinGroup.add(hand);
     } else {
       const footGeo = new THREE.BoxGeometry(0.086, 0.065, 0.19);
       const foot = new THREE.Mesh(footGeo, skinMat);
-      foot.position.set(0, -upperLen - lowerLen - 0.03, 0.045);
-      skinGroup.add(foot);
+      foot.position.set(0, -lowerLen - 0.03, 0.045);
+      lowerSkinGroup.add(foot);
       disposables.push(footGeo);
     }
-    growthRoot.add(skinGroup);
+    lowerPivot.add(lowerSkinGroup);
 
     const clothGroup = new THREE.Group();
+    const lowerClothGroup = new THREE.Group();
     let bladeMesh: THREE.Mesh | undefined;
     if (isArm) {
       const sleeveGeo = createContouredUpperArmGeo(upperLen * 0.82);
@@ -892,14 +981,14 @@ export function createAssassinRig(textures: ProceduralTextureSet): AssassinRig {
       const bracerGeo = createContouredForearmGeo(lowerLen * 0.72);
       bracerGeo.scale(1.12, 1, 1.12);
       const bracer = new THREE.Mesh(bracerGeo, armorMat);
-      bracer.position.y = -upperLen - lowerLen * 0.22;
-      clothGroup.add(bracer);
+      bracer.position.y = -lowerLen * 0.22;
+      lowerClothGroup.add(bracer);
 
       if (side === 1) {
         const watchGeo = new THREE.CylinderGeometry(0.041, 0.041, 0.032, 12);
         const watch = new THREE.Mesh(watchGeo, armorMat);
-        watch.position.y = -upperLen - lowerLen * 0.88;
-        clothGroup.add(watch);
+        watch.position.y = -lowerLen * 0.88;
+        lowerClothGroup.add(watch);
         disposables.push(watchGeo);
       }
 
@@ -909,14 +998,13 @@ export function createAssassinRig(textures: ProceduralTextureSet): AssassinRig {
         side,
         disposables,
       );
-      glovedHand.position.y = -upperLen - lowerLen;
-      clothGroup.add(glovedHand);
+      distalPivot.add(glovedHand);
 
       const bladeGeo = new THREE.BoxGeometry(0.016, 0.34, 0.044);
       bladeMesh = new THREE.Mesh(bladeGeo, bladeMat);
-      bladeMesh.position.set(side * 0.046, -upperLen - lowerLen - 0.16, 0.03);
+      bladeMesh.position.set(side * 0.046, -0.16, 0.03);
       bladeMesh.castShadow = true;
-      clothGroup.add(bladeMesh);
+      distalPivot.add(bladeMesh);
 
       disposables.push(sleeveGeo, bracerGeo, bladeGeo);
     } else {
@@ -934,8 +1022,8 @@ export function createAssassinRig(textures: ProceduralTextureSet): AssassinRig {
       const shinGuardGeo = createContouredCalfGeo(lowerLen * 0.65);
       shinGuardGeo.scale(1.08, 1, 1.08);
       const shinGuard = new THREE.Mesh(shinGuardGeo, armorMat);
-      shinGuard.position.y = -upperLen - lowerLen * 0.12;
-      clothGroup.add(shinGuard);
+      shinGuard.position.y = -lowerLen * 0.12;
+      lowerClothGroup.add(shinGuard);
 
       const sneaker = buildRealisticSneakerGroup(
         sneakerMat,
@@ -943,12 +1031,14 @@ export function createAssassinRig(textures: ProceduralTextureSet): AssassinRig {
         armorMat,
         disposables,
       );
-      sneaker.position.y = -upperLen - lowerLen - 0.025;
-      clothGroup.add(sneaker);
+      sneaker.position.y = -0.025;
+      distalPivot.add(sneaker);
 
       disposables.push(cargoGeo, pocketGeo, shinGuardGeo);
     }
+    lowerClothGroup.add(distalPivot);
     growthRoot.add(clothGroup);
+    lowerPivot.add(lowerClothGroup);
 
     const fracGeo = new THREE.TorusGeometry(baseRad * 1.35, 0.014, 8, 16);
     const fractureRing = new THREE.Mesh(fracGeo, fractureMat);
@@ -958,10 +1048,6 @@ export function createAssassinRig(textures: ProceduralTextureSet): AssassinRig {
     pivot.add(fractureRing);
     disposables.push(fracGeo);
 
-    const lowerPivot = new THREE.Group();
-    lowerPivot.position.y = -upperLen;
-    pivot.add(lowerPivot);
-
     return {
       pivot,
       growthRoot,
@@ -969,6 +1055,11 @@ export function createAssassinRig(textures: ProceduralTextureSet): AssassinRig {
       fleshGroup,
       skinGroup,
       clothGroup,
+      lowerBoneGroup,
+      lowerFleshGroup,
+      lowerSkinGroup,
+      lowerClothGroup,
+      distalPivot,
       stumpGroup,
       fractureRing,
       lowerPivot,
@@ -1004,15 +1095,15 @@ export function createAssassinRig(textures: ProceduralTextureSet): AssassinRig {
     ),
   };
 
-  // Hand-held weapons attached to Right Arm wrist (switched via G radial wheel)
+  // Hand-held weapons attached to Right Arm wrist inside articulated elbow (switched via G radial wheel)
   const kunaiGroup = new THREE.Group();
   const kBladeGeo = new THREE.ConeGeometry(0.025, 0.24, 5);
   const kBlade = new THREE.Mesh(kBladeGeo, bladeMat);
   kBlade.rotation.x = Math.PI / 2;
-  kBlade.position.set(0, -0.64, 0.14);
+  kBlade.position.set(0, -0.04, 0.14);
   kunaiGroup.add(kBlade);
   kunaiGroup.visible = false;
-  limbs.rightArm.clothGroup.add(kunaiGroup);
+  limbs.rightArm.distalPivot.add(kunaiGroup);
 
   const pistolGroup = new THREE.Group();
   const pBodyGeo = new THREE.BoxGeometry(0.042, 0.072, 0.24);
@@ -1020,40 +1111,40 @@ export function createAssassinRig(textures: ProceduralTextureSet): AssassinRig {
   const pSuppGeo = new THREE.CylinderGeometry(0.018, 0.018, 0.16, 10);
   pSuppGeo.rotateX(Math.PI / 2);
   const pBody = new THREE.Mesh(pBodyGeo, armorMat);
-  pBody.position.set(0, -0.63, 0.12);
+  pBody.position.set(0, -0.03, 0.12);
   const pGrip = new THREE.Mesh(pGripGeo, armorMat);
-  pGrip.position.set(0, -0.68, 0.04);
+  pGrip.position.set(0, -0.08, 0.04);
   pGrip.rotation.x = 0.2;
   const pSupp = new THREE.Mesh(pSuppGeo, bladeMat);
-  pSupp.position.set(0, -0.625, 0.3);
+  pSupp.position.set(0, -0.025, 0.3);
   pistolGroup.add(pBody, pGrip, pSupp);
   pistolGroup.visible = false;
-  limbs.rightArm.clothGroup.add(pistolGroup);
+  limbs.rightArm.distalPivot.add(pistolGroup);
 
   const shotgunGroup = new THREE.Group();
   const sBodyGeo = new THREE.BoxGeometry(0.058, 0.092, 0.62);
   const sStockGeo = new THREE.BoxGeometry(0.048, 0.11, 0.22);
   const sBody = new THREE.Mesh(sBodyGeo, armorMat);
-  sBody.position.set(-0.01, -0.63, 0.25);
+  sBody.position.set(-0.01, -0.03, 0.25);
   const sStock = new THREE.Mesh(sStockGeo, cargoMat);
-  sStock.position.set(-0.01, -0.66, -0.05);
+  sStock.position.set(-0.01, -0.06, -0.05);
   shotgunGroup.add(sBody, sStock);
   shotgunGroup.visible = false;
-  limbs.rightArm.clothGroup.add(shotgunGroup);
+  limbs.rightArm.distalPivot.add(shotgunGroup);
 
   const lockpickGroup = new THREE.Group();
   const lpHandleGeo = new THREE.BoxGeometry(0.032, 0.044, 0.13);
   const lpNeedleGeo = new THREE.BoxGeometry(0.01, 0.012, 0.18);
   const lpHookGeo = new THREE.BoxGeometry(0.01, 0.038, 0.016);
   const lpHandle = new THREE.Mesh(lpHandleGeo, armorMat);
-  lpHandle.position.set(0, -0.635, 0.06);
+  lpHandle.position.set(0, -0.035, 0.06);
   const lpNeedle = new THREE.Mesh(lpNeedleGeo, bladeMat);
-  lpNeedle.position.set(0, -0.632, 0.21);
+  lpNeedle.position.set(0, -0.032, 0.21);
   const lpHook = new THREE.Mesh(lpHookGeo, visorMat);
-  lpHook.position.set(0, -0.618, 0.29);
+  lpHook.position.set(0, -0.018, 0.29);
   lockpickGroup.add(lpHandle, lpNeedle, lpHook);
   lockpickGroup.visible = false;
-  limbs.rightArm.clothGroup.add(lockpickGroup);
+  limbs.rightArm.distalPivot.add(lockpickGroup);
 
   const phoneGroup = new THREE.Group();
   const phBodyGeo = new THREE.BoxGeometry(0.068, 0.014, 0.132);
@@ -1067,13 +1158,13 @@ export function createAssassinRig(textures: ProceduralTextureSet): AssassinRig {
     color: 0x38bdf8,
   });
   const phBody = new THREE.Mesh(phBodyGeo, phBodyMat);
-  phBody.position.set(0, -0.635, 0.09);
+  phBody.position.set(0, -0.035, 0.09);
   const phScreen = new THREE.Mesh(phScreenGeo, phScreenMat);
   phScreen.rotation.x = -Math.PI / 2;
-  phScreen.position.set(0, -0.626, 0.09);
+  phScreen.position.set(0, -0.026, 0.09);
   phoneGroup.add(phBody, phScreen);
   phoneGroup.visible = false;
-  limbs.rightArm.clothGroup.add(phoneGroup);
+  limbs.rightArm.distalPivot.add(phoneGroup);
 
   const wineGroup = new THREE.Group();
   const wbBodyGeo = new THREE.CylinderGeometry(0.038, 0.04, 0.19, 10);
@@ -1089,17 +1180,70 @@ export function createAssassinRig(textures: ProceduralTextureSet): AssassinRig {
     roughness: 0.65,
   });
   const wbBody = new THREE.Mesh(wbBodyGeo, wbGlassMat);
-  wbBody.position.set(0, -0.63, 0.12);
+  wbBody.position.set(0, -0.03, 0.12);
   wbBody.rotation.x = Math.PI / 2;
   const wbNeck = new THREE.Mesh(wbNeckGeo, wbGlassMat);
-  wbNeck.position.set(0, -0.63, 0.245);
+  wbNeck.position.set(0, -0.03, 0.245);
   wbNeck.rotation.x = Math.PI / 2;
   const wbLabel = new THREE.Mesh(wbLabelGeo, wbLabelMat);
-  wbLabel.position.set(0, -0.63, 0.12);
+  wbLabel.position.set(0, -0.03, 0.12);
   wbLabel.rotation.x = Math.PI / 2;
   wineGroup.add(wbBody, wbNeck, wbLabel);
   wineGroup.visible = false;
-  limbs.rightArm.clothGroup.add(wineGroup);
+  limbs.rightArm.distalPivot.add(wineGroup);
+
+  const energyDrinkGroup = new THREE.Group();
+  const edCanGeo = new THREE.CylinderGeometry(0.032, 0.032, 0.14, 12);
+  const edBandGeo = new THREE.CylinderGeometry(0.0335, 0.0335, 0.055, 12);
+  const edBodyMat = new THREE.MeshStandardMaterial({
+    color: 0x0f172a,
+    metalness: 0.72,
+    roughness: 0.24,
+  });
+  const edNeonMat = new THREE.MeshStandardMaterial({
+    color: 0x22d3ee,
+    emissive: 0x06b6d4,
+    emissiveIntensity: 1.4,
+    roughness: 0.2,
+  });
+  const edCan = new THREE.Mesh(edCanGeo, edBodyMat);
+  edCan.position.set(0, -0.03, 0.1);
+  edCan.rotation.x = Math.PI / 2;
+  const edBand = new THREE.Mesh(edBandGeo, edNeonMat);
+  edBand.position.set(0, -0.03, 0.1);
+  edBand.rotation.x = Math.PI / 2;
+  energyDrinkGroup.add(edCan, edBand);
+  energyDrinkGroup.visible = false;
+  limbs.rightArm.distalPivot.add(energyDrinkGroup);
+
+  const bentoGroup = new THREE.Group();
+  const bnTrayGeo = new THREE.BoxGeometry(0.16, 0.042, 0.12);
+  const bnFoodGeo = new THREE.BoxGeometry(0.135, 0.02, 0.095);
+  const bnTrayMat = new THREE.MeshStandardMaterial({ color: 0x1e1b18, roughness: 0.45 });
+  const bnFoodMat = new THREE.MeshStandardMaterial({ color: 0xef4444, roughness: 0.65 });
+  const bnTray = new THREE.Mesh(bnTrayGeo, bnTrayMat);
+  bnTray.position.set(0, -0.04, 0.12);
+  const bnFood = new THREE.Mesh(bnFoodGeo, bnFoodMat);
+  bnFood.position.set(0, -0.018, 0.12);
+  bentoGroup.add(bnTray, bnFood);
+  bentoGroup.visible = false;
+  limbs.rightArm.distalPivot.add(bentoGroup);
+
+  const medkitGroup = new THREE.Group();
+  const mkBoxGeo = new THREE.BoxGeometry(0.16, 0.12, 0.065);
+  const mkCrossHGeo = new THREE.BoxGeometry(0.085, 0.024, 0.072);
+  const mkCrossVGeo = new THREE.BoxGeometry(0.024, 0.085, 0.072);
+  const mkWhiteMat = new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.35 });
+  const mkRedMat = new THREE.MeshStandardMaterial({ color: 0xdc2626, roughness: 0.4 });
+  const mkBox = new THREE.Mesh(mkBoxGeo, mkWhiteMat);
+  mkBox.position.set(0, -0.035, 0.11);
+  const mkCrossH = new THREE.Mesh(mkCrossHGeo, mkRedMat);
+  mkCrossH.position.set(0, -0.035, 0.11);
+  const mkCrossV = new THREE.Mesh(mkCrossVGeo, mkRedMat);
+  mkCrossV.position.set(0, -0.035, 0.11);
+  medkitGroup.add(mkBox, mkCrossH, mkCrossV);
+  medkitGroup.visible = false;
+  limbs.rightArm.distalPivot.add(medkitGroup);
 
   disposables.push(
     kBladeGeo,
@@ -1120,12 +1264,28 @@ export function createAssassinRig(textures: ProceduralTextureSet): AssassinRig {
     wbLabelGeo,
     wbGlassMat,
     wbLabelMat,
+    edCanGeo,
+    edBandGeo,
+    edBodyMat,
+    edNeonMat,
+    bnTrayGeo,
+    bnFoodGeo,
+    bnTrayMat,
+    bnFoodMat,
+    mkBoxGeo,
+    mkCrossHGeo,
+    mkCrossVGeo,
+    mkWhiteMat,
+    mkRedMat,
   );
 
   return {
     root,
     pelvis,
+    waistPivot,
     torsoPivot,
+    chestPivot,
+    neckPivot,
     headPivot,
     torsoBones,
     torsoFlesh,
@@ -1142,6 +1302,9 @@ export function createAssassinRig(textures: ProceduralTextureSet): AssassinRig {
       lockpick: lockpickGroup,
       phone: phoneGroup,
       wineBottle: wineGroup,
+      energyDrink: energyDrinkGroup,
+      bentoBox: bentoGroup,
+      medkit: medkitGroup,
     },
     outfitVisuals: {
       clothMat,
@@ -1259,6 +1422,19 @@ export function applyAssassinOutfit(rig: AssassinRig, outfit: OutfitId) {
     v.topHair.visible = false;
     v.fedoraGroup.visible = true;
     rig.coatTails.visible = true;
+  } else if (outfit === 'prisoner') {
+    v.clothMat.map = v.textures.clothWeaveMap;
+    v.clothMat.color.setHex(0xea580c);
+    v.cargoMat.map = v.textures.cargoFabricMap;
+    v.cargoMat.color.setHex(0xc2410c);
+    v.chestRig.visible = false;
+    v.suitTie.visible = false;
+    v.hiVisVest.visible = false;
+    v.hoodGroup.visible = false;
+    v.capGroup.visible = false;
+    v.shadesGroup.visible = false;
+    v.topHair.visible = true;
+    rig.coatTails.visible = false;
   } else {
     // 'cyber'
     v.clothMat.map = v.textures.clothWeaveMap;
@@ -1279,19 +1455,27 @@ export function applyAssassinOutfit(rig: AssassinRig, outfit: OutfitId) {
   v.cargoMat.needsUpdate = true;
 }
 
-export function setAssassinWeaponVisual(rig: AssassinRig, weapon: WeaponId) {
-  const showBlades = weapon === 'blades';
+export function setAssassinWeaponVisual(
+  rig: AssassinRig,
+  weapon: WeaponId,
+  consumable: ConsumableItemId | null = null,
+) {
+  const showBlades = !consumable && weapon === 'blades';
   if (rig.limbs.leftArm.bladeMesh) {
     rig.limbs.leftArm.bladeMesh.visible = showBlades;
   }
   if (rig.limbs.rightArm.bladeMesh) {
     rig.limbs.rightArm.bladeMesh.visible = showBlades;
   }
-  rig.handWeapons.kunai.visible = weapon === 'kunai';
-  rig.handWeapons.pistol.visible = weapon === 'pistol';
-  rig.handWeapons.shotgun.visible = weapon === 'shotgun';
-  rig.handWeapons.lockpick.visible = weapon === 'lockpick';
-  rig.handWeapons.phone.visible = weapon === 'phone';
+  rig.handWeapons.kunai.visible = !consumable && weapon === 'kunai';
+  rig.handWeapons.pistol.visible = !consumable && weapon === 'pistol';
+  rig.handWeapons.shotgun.visible = !consumable && weapon === 'shotgun';
+  rig.handWeapons.lockpick.visible = !consumable && weapon === 'lockpick';
+  rig.handWeapons.phone.visible = !consumable && weapon === 'phone';
+  rig.handWeapons.wineBottle.visible = consumable === 'wine';
+  rig.handWeapons.energyDrink.visible = consumable === 'energy_drink';
+  rig.handWeapons.bentoBox.visible = consumable === 'bento_meal';
+  rig.handWeapons.medkit.visible = consumable === 'medkit';
 }
 
 /**
@@ -1419,13 +1603,16 @@ export function applyRagdollPose(
   rig: AssassinRig,
   ragdollProgress: number,
   seed: number,
+  articulate = true,
 ) {
   const t = THREE.MathUtils.clamp(ragdollProgress, 0, 1);
   rig.pelvis.position.y = THREE.MathUtils.lerp(0.94, 0.24, t);
   rig.pelvis.rotation.x = THREE.MathUtils.lerp(0, Math.PI / 2 - 0.1, t);
   rig.pelvis.rotation.z = THREE.MathUtils.lerp(0, seed * 0.55, t);
+  rig.waistPivot.rotation.set(0, articulate ? THREE.MathUtils.lerp(0, seed * 0.22, t) : 0, 0);
   rig.torsoPivot.rotation.x = THREE.MathUtils.lerp(0.05, -0.25, t);
   rig.torsoPivot.rotation.z = THREE.MathUtils.lerp(0, -seed * 0.25, t);
+  rig.neckPivot.rotation.set(0, articulate ? THREE.MathUtils.lerp(0, seed * 0.25, t) : 0, 0);
   rig.headPivot.rotation.x = THREE.MathUtils.lerp(0, 0.42, t);
   rig.headPivot.rotation.y = THREE.MathUtils.lerp(0, seed * 0.65, t);
 
@@ -1449,6 +1636,11 @@ export function applyRagdollPose(
     0,
     THREE.MathUtils.lerp(0, -0.34, t),
   );
+
+  rig.limbs.leftArm.lowerPivot.rotation.x = articulate ? THREE.MathUtils.lerp(0, -0.72, t) : 0;
+  rig.limbs.rightArm.lowerPivot.rotation.x = articulate ? THREE.MathUtils.lerp(0, -0.88, t) : 0;
+  rig.limbs.leftLeg.lowerPivot.rotation.x = articulate ? THREE.MathUtils.lerp(0, 0.48, t) : 0;
+  rig.limbs.rightLeg.lowerPivot.rotation.x = articulate ? THREE.MathUtils.lerp(0, 0.76, t) : 0;
 }
 
 /**
@@ -1475,6 +1667,8 @@ export function applyNpcRagdollPose(
   );
   rig.bodyPivot.rotation.z = THREE.MathUtils.lerp(0, seed * 0.48, t);
   rig.bodyPivot.rotation.y = THREE.MathUtils.lerp(0, -seed * 0.28, t);
+  rig.spinePivot.rotation.set(0, THREE.MathUtils.lerp(0, seed * 0.22, t), 0);
+  rig.neckPivot.rotation.set(0, 0, 0);
 
   rig.head.rotation.set(
     THREE.MathUtils.lerp(0, fallDir * 0.46, t),
@@ -1576,11 +1770,17 @@ export function applyAnatomicalState(
     limb.growthRoot.rotation.z = 0;
 
     limb.boneGroup.visible = false;
+    limb.lowerBoneGroup.visible = false;
     limb.fleshGroup.visible = false;
+    limb.lowerFleshGroup.visible = false;
     limb.skinGroup.visible = true;
     limb.skinGroup.scale.set(1, 1, 1);
+    limb.lowerSkinGroup.visible = true;
+    limb.lowerSkinGroup.scale.set(1, 1, 1);
     limb.clothGroup.visible = true;
     limb.clothGroup.scale.set(1, 1, 1);
+    limb.lowerClothGroup.visible = true;
+    limb.lowerClothGroup.scale.set(1, 1, 1);
     return;
   }
 
@@ -1594,12 +1794,18 @@ export function applyAnatomicalState(
     limb.growthRoot.rotation.z = limb.isArm ? 0.24 : -0.18;
     limb.boneGroup.visible = true;
     limb.boneGroup.scale.set(1, 1, 1);
+    limb.lowerBoneGroup.visible = true;
+    limb.lowerBoneGroup.scale.set(1, 1, 1);
     limb.fleshGroup.visible = true;
     limb.fleshGroup.scale.set(0.95, 0.85, 0.95);
+    limb.lowerFleshGroup.visible = true;
+    limb.lowerFleshGroup.scale.set(0.95, 0.85, 0.95);
     limb.skinGroup.visible = true;
     limb.skinGroup.scale.set(0.96, 0.45, 0.96);
+    limb.lowerSkinGroup.visible = false;
     limb.clothGroup.visible = true;
     limb.clothGroup.scale.set(1, 0.38, 1);
+    limb.lowerClothGroup.visible = false;
     return;
   }
 
@@ -1629,9 +1835,17 @@ export function applyAnatomicalState(
 
   limb.boneGroup.visible = true;
   limb.boneGroup.scale.set(0.75 + 0.25 * boneT, boneT, 0.75 + 0.25 * boneT);
+  limb.lowerBoneGroup.visible = boneT > 0.35;
+  limb.lowerBoneGroup.scale.set(0.75 + 0.25 * boneT, Math.max(0.05, boneT), 0.75 + 0.25 * boneT);
 
   limb.fleshGroup.visible = fleshT > 0.01;
   limb.fleshGroup.scale.set(
+    0.45 + 0.55 * fleshT,
+    0.05 + 0.95 * fleshT,
+    0.45 + 0.55 * fleshT,
+  );
+  limb.lowerFleshGroup.visible = fleshT > 0.2;
+  limb.lowerFleshGroup.scale.set(
     0.45 + 0.55 * fleshT,
     0.05 + 0.95 * fleshT,
     0.45 + 0.55 * fleshT,
@@ -1643,9 +1857,21 @@ export function applyAnatomicalState(
     0.04 + 0.96 * skinT,
     0.6 + 0.4 * skinT,
   );
+  limb.lowerSkinGroup.visible = skinT > 0.25;
+  limb.lowerSkinGroup.scale.set(
+    0.6 + 0.4 * skinT,
+    0.04 + 0.96 * skinT,
+    0.6 + 0.4 * skinT,
+  );
 
   limb.clothGroup.visible = clothT > 0.01;
   limb.clothGroup.scale.set(
+    0.7 + 0.3 * clothT,
+    0.04 + 0.96 * clothT,
+    0.7 + 0.3 * clothT,
+  );
+  limb.lowerClothGroup.visible = clothT > 0.25;
+  limb.lowerClothGroup.scale.set(
     0.7 + 0.3 * clothT,
     0.04 + 0.96 * clothT,
     0.7 + 0.3 * clothT,
@@ -1839,18 +2065,36 @@ export function createNpcRig(
   bodyPivot.add(pelvis);
   disposables.push(pelvisGeo);
 
+  const spinePivot = new THREE.Group();
+  spinePivot.position.y = 0.08;
+  bodyPivot.add(spinePivot);
+
   const torsoGeo = createAthleticTorsoGeo(0.56);
   const torso = new THREE.Mesh(torsoGeo, torsoMat);
-  torso.position.y = 0.08;
+  torso.position.y = 0;
   torso.castShadow = true;
-  bodyPivot.add(torso);
+  spinePivot.add(torso);
   disposables.push(torsoGeo);
+
+  // Articulated anatomical joint sockets at hips, shoulders, elbows, knees & neck
+  const npcJointGeo = new THREE.SphereGeometry(0.052, 8, 6);
+  const hipSocketL = new THREE.Mesh(npcJointGeo, shortsMat);
+  hipSocketL.position.set(0.11, -0.02, 0);
+  const hipSocketR = new THREE.Mesh(npcJointGeo, shortsMat);
+  hipSocketR.position.set(-0.11, -0.02, 0);
+  const shoulderCapL = new THREE.Mesh(npcJointGeo, torsoMat);
+  shoulderCapL.position.set(0.245, 0.48, 0);
+  const shoulderCapR = new THREE.Mesh(npcJointGeo, torsoMat);
+  shoulderCapR.position.set(-0.245, 0.48, 0);
+  bodyPivot.add(hipSocketL, hipSocketR);
+  spinePivot.add(shoulderCapL, shoulderCapR);
+  disposables.push(npcJointGeo);
 
   if (role === 'heavy') {
     const plateGeo = new THREE.BoxGeometry(0.32, 0.3, 0.28);
     const plate = new THREE.Mesh(plateGeo, soleMat);
-    plate.position.y = 0.42;
-    bodyPivot.add(plate);
+    plate.position.y = 0.34;
+    spinePivot.add(plate);
     disposables.push(plateGeo);
   } else if (role === 'police' || role === 'marshal') {
     const badgeGeo = new THREE.CylinderGeometry(0.032, 0.032, 0.014, 6);
@@ -1861,24 +2105,25 @@ export function createNpcRig(
       roughness: 0.22,
     });
     const badge = new THREE.Mesh(badgeGeo, badgeMat);
-    badge.position.set(0.085, 0.44, 0.142);
+    badge.position.set(0.085, 0.36, 0.142);
     const beltGeo = new THREE.BoxGeometry(0.36, 0.06, 0.26);
     const belt = new THREE.Mesh(beltGeo, soleMat);
     belt.position.set(0, 0.05, 0);
-    bodyPivot.add(badge, belt);
+    spinePivot.add(badge);
+    bodyPivot.add(belt);
     disposables.push(badgeGeo, badgeMat, beltGeo);
   } else if (role === 'inmate') {
     const tagGeo = new THREE.BoxGeometry(0.14, 0.08, 0.02);
     const tag = new THREE.Mesh(tagGeo, sockMat);
-    tag.position.set(-0.07, 0.44, 0.145);
-    bodyPivot.add(tag);
+    tag.position.set(-0.07, 0.36, 0.145);
+    spinePivot.add(tag);
     disposables.push(tagGeo);
   } else if (role === 'clerk') {
     // Store apron panel on chest
     const apronGeo = new THREE.BoxGeometry(0.28, 0.46, 0.04);
     const apron = new THREE.Mesh(apronGeo, sockMat);
-    apron.position.set(0, 0.3, 0.145);
-    bodyPivot.add(apron);
+    apron.position.set(0, 0.22, 0.145);
+    spinePivot.add(apron);
     disposables.push(apronGeo);
   } else if (role === 'collector') {
     // Hi-visibility safety vest for trash collectors
@@ -1890,27 +2135,31 @@ export function createNpcRig(
       roughness: 0.68,
     });
     const vest = new THREE.Mesh(vestGeo, vestMat);
-    vest.position.set(0, 0.36, 0);
+    vest.position.set(0, 0.28, 0);
     const stripeGeo = new THREE.BoxGeometry(0.4, 0.06, 0.29);
     const stripe = new THREE.Mesh(stripeGeo, sockMat);
-    stripe.position.set(0, 0.33, 0);
-    bodyPivot.add(vest, stripe);
+    stripe.position.set(0, 0.25, 0);
+    spinePivot.add(vest, stripe);
     disposables.push(vestGeo, vestMat, stripeGeo);
   } else if (role === 'gentleman') {
     // Tailored suit collar shirt & crimson silk tie
     const shirtGeo = new THREE.BoxGeometry(0.11, 0.3, 0.045);
     const shirt = new THREE.Mesh(shirtGeo, sockMat);
-    shirt.position.set(0, 0.44, 0.135);
+    shirt.position.set(0, 0.36, 0.135);
     const tieGeo = new THREE.BoxGeometry(0.042, 0.26, 0.055);
     const tieMat = new THREE.MeshStandardMaterial({
       color: 0x991b1b,
       roughness: 0.42,
     });
     const tie = new THREE.Mesh(tieGeo, tieMat);
-    tie.position.set(0, 0.41, 0.148);
-    bodyPivot.add(shirt, tie);
+    tie.position.set(0, 0.33, 0.148);
+    spinePivot.add(shirt, tie);
     disposables.push(shirtGeo, tieGeo, tieMat);
   }
+
+  const neckPivot = new THREE.Group();
+  neckPivot.position.y = 0.56;
+  spinePivot.add(neckPivot);
 
   const head = buildRealisticHeadGroup(
     faceMat,
@@ -1924,7 +2173,7 @@ export function createNpcRig(
     null,
     disposables,
   );
-  head.position.y = 0.64;
+  head.position.y = 0;
   if (role === 'gentleman') {
     const hairGeo = new THREE.SphereGeometry(0.118, 12, 8, 0, Math.PI * 2, 0, Math.PI * 0.56);
     const hairMat = new THREE.MeshStandardMaterial({ color: 0x1c1917, roughness: 0.55 });
@@ -1933,11 +2182,12 @@ export function createNpcRig(
     head.add(hair);
     disposables.push(hairGeo, hairMat);
   }
-  bodyPivot.add(head);
+  neckPivot.add(head);
 
-  function makeNpcArm(side: -1 | 1): { arm: THREE.Group; forearmPivot: THREE.Group } {
+  let heldBag: THREE.Mesh | null = null;
+  function makeNpcArm(side: -1 | 1): { arm: THREE.Group; forearmPivot: THREE.Group; wristPivot: THREE.Group } {
     const arm = new THREE.Group();
-    arm.position.set(side * 0.245, 0.56, 0);
+    arm.position.set(side * 0.245, 0.48, 0);
 
     const sleeved =
       role === 'target' ||
@@ -1955,6 +2205,13 @@ export function createNpcRig(
     forearmPivot.position.y = -0.31;
     arm.add(forearmPivot);
 
+    const elbowJointGeo = new THREE.SphereGeometry(0.04, 8, 6);
+    const elbowJoint = new THREE.Mesh(
+      elbowJointGeo,
+      role === 'gentleman' || role === 'police' || role === 'inmate' ? torsoMat : skinMat,
+    );
+    forearmPivot.add(elbowJoint);
+
     const forearmGeo = createContouredForearmGeo(0.29);
     const forearm = new THREE.Mesh(
       forearmGeo,
@@ -1971,9 +2228,12 @@ export function createNpcRig(
       disposables.push(watchGeo);
     }
 
+    const wristPivot = new THREE.Group();
+    wristPivot.position.y = -0.29;
+    forearmPivot.add(wristPivot);
+
     const hand = buildRealisticHandGroup(skinMat, null, side, disposables);
-    hand.position.y = -0.29;
-    forearmPivot.add(hand);
+    wristPivot.add(hand);
 
     if (role === 'collector' && side === -1) {
       // Heavy black city trash bag gripped in right hand
@@ -1985,21 +2245,22 @@ export function createNpcRig(
         metalness: 0.15,
       });
       const bag = new THREE.Mesh(bagGeo, bagMat);
-      bag.position.set(-0.04, -0.45, 0.04);
+      bag.position.set(-0.04, -0.16, 0.04);
       bag.castShadow = true;
-      forearmPivot.add(bag);
+      wristPivot.add(bag);
+      heldBag = bag;
       disposables.push(bagGeo, bagMat);
     }
 
-    disposables.push(upperArmGeo, forearmGeo);
-    return { arm, forearmPivot };
+    disposables.push(upperArmGeo, forearmGeo, elbowJointGeo);
+    return { arm, forearmPivot, wristPivot };
   }
 
   const leftArmRig = makeNpcArm(1);
   const rightArmRig = makeNpcArm(-1);
   const leftArm = leftArmRig.arm;
   const rightArm = rightArmRig.arm;
-  bodyPivot.add(leftArm, rightArm);
+  spinePivot.add(leftArm, rightArm);
 
   // Smartphone prop in left hand (visible when calling police!)
   const phoneGeo = new THREE.BoxGeometry(0.068, 0.135, 0.014);
@@ -2010,9 +2271,9 @@ export function createNpcRig(
     roughness: 0.25,
   });
   const phoneMesh = new THREE.Mesh(phoneGeo, phoneMat);
-  phoneMesh.position.set(0.01, -0.34, 0.045);
+  phoneMesh.position.set(0.01, -0.05, 0.045);
   phoneMesh.visible = false;
-  leftArmRig.forearmPivot.add(phoneMesh);
+  leftArmRig.wristPivot.add(phoneMesh);
 
   // WANTED poster flyer held by poster workers
   const posterGeo = new THREE.PlaneGeometry(0.42, 0.56);
@@ -2022,9 +2283,9 @@ export function createNpcRig(
     roughness: 0.85,
   });
   const posterMesh = new THREE.Mesh(posterGeo, posterMat);
-  posterMesh.position.set(0, -0.28, 0.14);
+  posterMesh.position.set(0, 0.01, 0.14);
   posterMesh.visible = false;
-  rightArmRig.forearmPivot.add(posterMesh);
+  rightArmRig.wristPivot.add(posterMesh);
   disposables.push(phoneGeo, phoneMat, posterGeo, posterMat);
 
   // Weapon group in right forearm/hand (hidden by default for civilians/clerks until threatening)
@@ -2035,7 +2296,7 @@ export function createNpcRig(
     role === 'heavy' || role === 'clerk' ? 0.54 : 0.34,
   );
   const gun = new THREE.Mesh(gunGeo, soleMat);
-  gun.position.set(0.02, -0.32, 0.19);
+  gun.position.set(0.02, -0.03, 0.19);
   weaponGroup.add(gun);
 
   const flashGeo = new THREE.SphereGeometry(0.075, 8, 6);
@@ -2045,7 +2306,7 @@ export function createNpcRig(
     opacity: 0.95,
   });
   const muzzleFlash = new THREE.Mesh(flashGeo, flashMat);
-  muzzleFlash.position.set(0.02, -0.32, role === 'heavy' || role === 'clerk' ? 0.47 : 0.38);
+  muzzleFlash.position.set(0.02, -0.03, role === 'heavy' || role === 'clerk' ? 0.47 : 0.38);
   muzzleFlash.visible = false;
   weaponGroup.add(muzzleFlash);
   weaponGroup.visible =
@@ -2053,10 +2314,10 @@ export function createNpcRig(
     role === 'heavy' ||
     role === 'target' ||
     role === 'marshal';
-  rightArmRig.forearmPivot.add(weaponGroup);
+  rightArmRig.wristPivot.add(weaponGroup);
   disposables.push(gunGeo, flashGeo, flashMat);
 
-  function makeNpcLeg(side: -1 | 1): { leg: THREE.Group; kneePivot: THREE.Group } {
+  function makeNpcLeg(side: -1 | 1): { leg: THREE.Group; kneePivot: THREE.Group; anklePivot: THREE.Group } {
     const leg = new THREE.Group();
     leg.position.set(side * 0.11, -0.02, 0);
 
@@ -2078,6 +2339,13 @@ export function createNpcRig(
     kneePivot.position.y = -0.42;
     leg.add(kneePivot);
 
+    const kneeJointGeo = new THREE.SphereGeometry(0.052, 8, 6);
+    const kneeJoint = new THREE.Mesh(
+      kneeJointGeo,
+      role === 'target' || role === 'clerk' ? shortsMat : skinMat,
+    );
+    kneePivot.add(kneeJoint);
+
     const calfGeo = createContouredCalfGeo(0.43);
     const calf = new THREE.Mesh(
       calfGeo,
@@ -2086,17 +2354,20 @@ export function createNpcRig(
     calf.castShadow = true;
     kneePivot.add(calf);
 
+    const anklePivot = new THREE.Group();
+    anklePivot.position.y = -0.45;
+    kneePivot.add(anklePivot);
+
     const sneaker = buildRealisticSneakerGroup(
       sneakerMat,
       sockMat,
       soleMat,
       disposables,
     );
-    sneaker.position.y = -0.45;
-    kneePivot.add(sneaker);
+    anklePivot.add(sneaker);
 
-    disposables.push(shortGeo, calfGeo);
-    return { leg, kneePivot };
+    disposables.push(shortGeo, calfGeo, kneeJointGeo);
+    return { leg, kneePivot, anklePivot };
   }
 
   const leftLegRig = makeNpcLeg(1);
@@ -2105,26 +2376,165 @@ export function createNpcRig(
   const rightLeg = rightLegRig.leg;
   bodyPivot.add(leftLeg, rightLeg);
 
+  // Persistent Wound & Severable Arm Gore Meshes (hidden until injured in New mode)
+  const npcWoundMat = new THREE.MeshStandardMaterial({
+    color: 0x7f1d1d,
+    emissive: 0x450a0a,
+    emissiveIntensity: 0.45,
+    roughness: 0.22,
+    metalness: 0.12,
+  });
+  const npcBoneStumpMat = new THREE.MeshStandardMaterial({
+    color: 0xe7dfd0,
+    roughness: 0.42,
+  });
+
+  const neckWoundGeo = new THREE.CylinderGeometry(0.064, 0.074, 0.048, 12);
+  const neckWound = new THREE.Mesh(neckWoundGeo, npcWoundMat);
+  neckWound.position.set(0, 0.045, 0.014);
+  neckWound.visible = false;
+  neckPivot.add(neckWound);
+
+  const torsoWoundGeo = new THREE.SphereGeometry(0.095, 10, 8);
+  torsoWoundGeo.scale(1.05, 1.25, 0.38);
+  const torsoWound = new THREE.Mesh(torsoWoundGeo, npcWoundMat);
+  torsoWound.position.set(0.03, 0.31, 0.125);
+  torsoWound.rotation.z = 0.35;
+  torsoWound.visible = false;
+  spinePivot.add(torsoWound);
+
+  const limbWoundGeo = new THREE.SphereGeometry(0.056, 10, 8);
+  limbWoundGeo.scale(1.0, 1.28, 0.92);
+  const leftArmWound = new THREE.Mesh(limbWoundGeo, npcWoundMat);
+  leftArmWound.position.set(0.01, -0.17, 0.024);
+  leftArmWound.visible = false;
+  leftArm.add(leftArmWound);
+
+  const rightArmWound = new THREE.Mesh(limbWoundGeo, npcWoundMat);
+  rightArmWound.position.set(-0.01, -0.17, 0.024);
+  rightArmWound.visible = false;
+  rightArm.add(rightArmWound);
+
+  const legWoundGeo = new THREE.SphereGeometry(0.072, 10, 8);
+  legWoundGeo.scale(0.96, 1.32, 0.85);
+  const leftLegWound = new THREE.Mesh(legWoundGeo, npcWoundMat);
+  leftLegWound.position.set(0, -0.21, 0.048);
+  leftLegWound.visible = false;
+  leftLeg.add(leftLegWound);
+
+  const rightLegWound = new THREE.Mesh(legWoundGeo, npcWoundMat);
+  rightLegWound.position.set(0, -0.21, 0.048);
+  rightLegWound.visible = false;
+  rightLeg.add(rightLegWound);
+
+  const stumpCapGeo = new THREE.CylinderGeometry(0.05, 0.042, 0.058, 10);
+  const stumpBoneGeo = new THREE.CylinderGeometry(0.015, 0.018, 0.068, 8);
+  function makeArmStump(parentArm: THREE.Group): THREE.Group {
+    const g = new THREE.Group();
+    g.position.set(0, -0.285, 0);
+    const fleshCap = new THREE.Mesh(stumpCapGeo, npcWoundMat);
+    const boneTip = new THREE.Mesh(stumpBoneGeo, npcBoneStumpMat);
+    boneTip.position.y = -0.036;
+    boneTip.rotation.z = 0.08;
+    g.add(fleshCap, boneTip);
+    g.visible = false;
+    parentArm.add(g);
+    return g;
+  }
+  const leftArmStump = makeArmStump(leftArm);
+  const rightArmStump = makeArmStump(rightArm);
+
+  disposables.push(
+    npcWoundMat,
+    npcBoneStumpMat,
+    neckWoundGeo,
+    torsoWoundGeo,
+    limbWoundGeo,
+    legWoundGeo,
+    stumpCapGeo,
+    stumpBoneGeo,
+  );
+
   return {
     root,
     bodyPivot,
+    spinePivot,
+    neckPivot,
     head,
     leftArm,
     rightArm,
     leftForearm: leftArmRig.forearmPivot,
     rightForearm: rightArmRig.forearmPivot,
+    leftWrist: leftArmRig.wristPivot,
+    rightWrist: rightArmRig.wristPivot,
+    leftArmStump,
+    rightArmStump,
     leftLeg,
     rightLeg,
     leftKnee: leftLegRig.kneePivot,
     rightKnee: rightLegRig.kneePivot,
+    leftAnkle: leftLegRig.anklePivot,
+    rightAnkle: rightLegRig.anklePivot,
+    wounds: {
+      neck: neckWound,
+      torso: torsoWound,
+      leftArm: leftArmWound,
+      rightArm: rightArmWound,
+      leftLeg: leftLegWound,
+      rightLeg: rightLegWound,
+    },
     weaponGroup,
     phoneMesh,
     posterMesh,
+    heldBag,
     alertRing,
     muzzleFlash,
     contactShadow,
     disposables,
   };
+}
+
+export function createSeveredNpcArmDebris(
+  textures: ProceduralTextureSet,
+  side: -1 | 1,
+): THREE.Group {
+  const g = new THREE.Group();
+  const skinMat = new THREE.MeshStandardMaterial({
+    map: textures.skinArmLegMap,
+    roughness: 0.56,
+  });
+  const goreMat = new THREE.MeshStandardMaterial({
+    color: 0x7f1d1d,
+    emissive: 0x450a0a,
+    emissiveIntensity: 0.4,
+    roughness: 0.25,
+  });
+  const boneMat = new THREE.MeshStandardMaterial({
+    color: 0xe7dfd0,
+    roughness: 0.42,
+  });
+
+  const forearmGeo = createContouredForearmGeo(0.28);
+  const forearm = new THREE.Mesh(forearmGeo, skinMat);
+  forearm.castShadow = true;
+  g.add(forearm);
+
+  const stumpGeo = new THREE.CylinderGeometry(0.044, 0.048, 0.045, 10);
+  const stump = new THREE.Mesh(stumpGeo, goreMat);
+  stump.position.y = 0.01;
+  g.add(stump);
+
+  const boneGeo = new THREE.CylinderGeometry(0.015, 0.013, 0.048, 8);
+  const bone = new THREE.Mesh(boneGeo, boneMat);
+  bone.position.y = 0.036;
+  g.add(bone);
+
+  const tempDisposables: Array<{ dispose: () => void }> = [];
+  const hand = buildRealisticHandGroup(skinMat, null, side, tempDisposables);
+  hand.position.y = -0.28;
+  g.add(hand);
+
+  return g;
 }
 
 export function createSeveredHeadWithSpineRig(textures: ProceduralTextureSet): {

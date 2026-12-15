@@ -68,6 +68,14 @@ export interface BirdPerchSpec {
   rooftop: boolean;
 }
 
+export interface TrashStopSpec {
+  id: string;
+  pos: THREE.Vector3;
+  group: THREE.Group;
+  ringMesh: THREE.Mesh;
+  collected: boolean;
+}
+
 export interface DriveableVehicleSpec {
   id: string;
   variant: VehicleVariant;
@@ -81,6 +89,11 @@ export interface DriveableVehicleSpec {
   health: number;
   windshield: THREE.Mesh;
   sideWindows: THREE.Mesh;
+  leftWindowPane?: THREE.Mesh;
+  bloodDecal?: THREE.Mesh;
+  driverPistol?: THREE.Group;
+  driverHead?: THREE.Mesh;
+  beaconMesh?: THREE.Mesh;
   hood: THREE.Mesh;
   frontBumper: THREE.Mesh;
   rearBumper: THREE.Mesh;
@@ -216,6 +229,7 @@ export interface CityBuildResult {
   planeBoardPos?: THREE.Vector3;
   supermarketCheckoutPos?: THREE.Vector3;
   extraMissions?: ExtraMissionSpot[];
+  trashStops?: TrashStopSpec[];
   mapReturnPos?: THREE.Vector3;
   oceanShoreZ?: number;
   oceanWaterMesh?: THREE.Mesh;
@@ -277,12 +291,13 @@ export function createDriveableVehicle(
     emissiveIntensity: 2.0,
   });
   const carGlassMat = new THREE.MeshPhysicalMaterial({
-    color: 0x38577a,
-    roughness: 0.1,
-    metalness: 0.2,
+    color: 0x5c85ab,
+    roughness: 0.08,
+    metalness: 0.15,
     transparent: true,
-    opacity: 0.65,
+    opacity: 0.42,
     clearcoat: 0.95,
+    depthWrite: false,
   });
   const headlightMat = new THREE.MeshStandardMaterial({
     color: 0xffe8b0,
@@ -307,10 +322,19 @@ export function createDriveableVehicle(
     roughness: 0.78,
   });
 
-  const isTall = variant === 'suv' || variant === 'pickup' || variant === 'van';
-  const roofH = variant === 'van' ? 1.88 : variant === 'suv' ? 1.72 : variant === 'coupe' ? 1.38 : 1.46;
-  const wheelRadius = isTall ? 0.39 : 0.34;
-  const wheelGeo = new THREE.CylinderGeometry(wheelRadius, wheelRadius, 0.25, 14);
+  const isGarbageTruck = variant === 'garbage_truck';
+  const isTall = variant === 'suv' || variant === 'pickup' || variant === 'van' || isGarbageTruck;
+  const roofH = isGarbageTruck
+    ? 2.65
+    : variant === 'van'
+      ? 1.88
+      : variant === 'suv'
+        ? 1.72
+        : variant === 'coupe'
+          ? 1.38
+          : 1.46;
+  const wheelRadius = isGarbageTruck ? 0.48 : isTall ? 0.39 : 0.34;
+  const wheelGeo = new THREE.CylinderGeometry(wheelRadius, wheelRadius, isGarbageTruck ? 0.32 : 0.25, 14);
   wheelGeo.rotateZ(Math.PI / 2);
 
   const car = new THREE.Group();
@@ -318,17 +342,18 @@ export function createDriveableVehicle(
   car.rotation.y = rotY;
 
   const bodyMat = new THREE.MeshPhysicalMaterial({
-    color: isPoliceCruiser ? 0x0f172a : input.color,
-    roughness: variant === 'van' ? 0.42 : 0.24,
-    metalness: variant === 'van' ? 0.35 : 0.68,
-    clearcoat: 0.85,
+    color: isPoliceCruiser ? 0x0f172a : isGarbageTruck ? 0x15803d : input.color,
+    roughness: isGarbageTruck ? 0.52 : variant === 'van' ? 0.42 : 0.24,
+    metalness: isGarbageTruck ? 0.32 : variant === 'van' ? 0.35 : 0.68,
+    clearcoat: isGarbageTruck ? 0.35 : 0.85,
   });
 
-  const chassisLen = variant === 'van' || variant === 'pickup' ? 4.35 : variant === 'coupe' ? 3.85 : 4.05;
-  const chassisH = isTall ? 0.64 : 0.52;
-  const chassisY = isTall ? 0.64 : 0.56;
-  const chassisGeo = new THREE.BoxGeometry(1.88, chassisH, chassisLen);
-  const chassis = new THREE.Mesh(chassisGeo, bodyMat);
+  const chassisLen = isGarbageTruck ? 6.2 : variant === 'van' || variant === 'pickup' ? 4.35 : variant === 'coupe' ? 3.85 : 4.05;
+  const chassisWidth = isGarbageTruck ? 2.18 : 1.88;
+  const chassisH = isGarbageTruck ? 0.68 : isTall ? 0.64 : 0.52;
+  const chassisY = isGarbageTruck ? 0.78 : isTall ? 0.64 : 0.56;
+  const chassisGeo = new THREE.BoxGeometry(chassisWidth, chassisH, chassisLen);
+  const chassis = new THREE.Mesh(chassisGeo, isGarbageTruck ? darkTrimMat : bodyMat);
   chassis.position.y = chassisY;
   chassis.castShadow = true;
   chassis.receiveShadow = true;
@@ -336,46 +361,140 @@ export function createDriveableVehicle(
 
   const dashGeo = new THREE.BoxGeometry(1.56, 0.28, 0.42);
   const dash = new THREE.Mesh(dashGeo, darkTrimMat);
-  dash.position.set(0, chassisY + 0.38, 0.62);
+  dash.position.set(0, chassisY + 0.38, isGarbageTruck ? 2.15 : 0.62);
   car.add(dash);
 
   const gaugeGeo = new THREE.BoxGeometry(0.42, 0.11, 0.04);
   const gauge = new THREE.Mesh(gaugeGeo, cyanNeonMat);
-  gauge.position.set(0.35, chassisY + 0.44, 0.41);
+  gauge.position.set(0.35, chassisY + 0.44, isGarbageTruck ? 1.94 : 0.41);
   car.add(gauge);
 
   const pillarH = roofH - (chassisY + 0.3);
   const pillarGeo = new THREE.BoxGeometry(0.08, Math.max(0.45, pillarH), 0.09);
   const pillarL = new THREE.Mesh(pillarGeo, darkTrimMat);
-  pillarL.position.set(0.76, roofH - 0.22, 0.82);
-  pillarL.rotation.x = -0.45;
+  pillarL.position.set(0.76, roofH - 0.22, isGarbageTruck ? 2.55 : 0.82);
+  pillarL.rotation.x = isGarbageTruck ? -0.15 : -0.45;
   const pillarR = new THREE.Mesh(pillarGeo, darkTrimMat);
-  pillarR.position.set(-0.76, roofH - 0.22, 0.82);
-  pillarR.rotation.x = -0.45;
+  pillarR.position.set(-0.76, roofH - 0.22, isGarbageTruck ? 2.55 : 0.82);
+  pillarR.rotation.x = isGarbageTruck ? -0.15 : -0.45;
   const bPillarL = new THREE.Mesh(pillarGeo, darkTrimMat);
-  bPillarL.position.set(0.76, roofH - 0.22, variant === 'van' || variant === 'suv' ? -1.8 : -0.95);
+  bPillarL.position.set(0.76, roofH - 0.22, isGarbageTruck ? 1.05 : variant === 'van' || variant === 'suv' ? -1.8 : -0.95);
   const bPillarR = new THREE.Mesh(pillarGeo, darkTrimMat);
-  bPillarR.position.set(-0.76, roofH - 0.22, variant === 'van' || variant === 'suv' ? -1.8 : -0.95);
+  bPillarR.position.set(-0.76, roofH - 0.22, isGarbageTruck ? 1.05 : variant === 'van' || variant === 'suv' ? -1.8 : -0.95);
   car.add(pillarL, pillarR, bPillarL, bPillarR);
 
   const seatGeo = new THREE.BoxGeometry(0.48, 0.52, 0.16);
   const seatL = new THREE.Mesh(seatGeo, darkTrimMat);
-  seatL.position.set(0.36, chassisY + 0.48, -0.35);
+  seatL.position.set(0.36, chassisY + 0.48, isGarbageTruck ? 1.35 : -0.35);
   seatL.rotation.x = -0.15;
   const seatR = new THREE.Mesh(seatGeo, darkTrimMat);
-  seatR.position.set(-0.36, chassisY + 0.48, -0.35);
+  seatR.position.set(-0.36, chassisY + 0.48, isGarbageTruck ? 1.35 : -0.35);
   seatR.rotation.x = -0.15;
   car.add(seatL, seatR);
 
-  const driverHeadGeo = new THREE.SphereGeometry(0.11, 10, 8);
-  const driverTorsoGeo = new THREE.BoxGeometry(0.32, 0.34, 0.2);
+  const driverHeadGeo = new THREE.SphereGeometry(0.122, 14, 10);
+  const driverTorsoGeo = new THREE.BoxGeometry(0.36, 0.36, 0.2);
   const driverModel = new THREE.Group();
-  driverModel.position.set(0.36, chassisY + 0.45, -0.18);
-  const dTorso = new THREE.Mesh(driverTorsoGeo, driverJacketMat);
-  dTorso.position.y = 0.05;
+  driverModel.position.set(0.36, chassisY + (isGarbageTruck ? 0.62 : 0.4), isGarbageTruck ? 1.56 : -0.18);
+  const torsoMat = isGarbageTruck
+    ? new THREE.MeshStandardMaterial({ color: 0xeab308, roughness: 0.7 })
+    : isPoliceCruiser
+      ? new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.68 })
+      : driverJacketMat;
+  const dTorso = new THREE.Mesh(driverTorsoGeo, torsoMat);
+  dTorso.position.y = 0.04;
   const dHead = new THREE.Mesh(driverHeadGeo, driverSkinMat);
   dHead.position.y = 0.29;
+
+  // Facial features (+Z forward) so heads/faces read clearly through glass
+  const eyeGeo = new THREE.BoxGeometry(0.028, 0.018, 0.02);
+  const browGeo = new THREE.BoxGeometry(0.036, 0.01, 0.02);
+  const mouthGeo = new THREE.BoxGeometry(0.045, 0.012, 0.018);
+  const featMat = new THREE.MeshStandardMaterial({ color: 0x1e1b18, roughness: 0.8 });
+  const eyeL = new THREE.Mesh(eyeGeo, featMat);
+  eyeL.position.set(0.042, 0.02, 0.112);
+  const eyeR = new THREE.Mesh(eyeGeo, featMat);
+  eyeR.position.set(-0.042, 0.02, 0.112);
+  const browL = new THREE.Mesh(browGeo, featMat);
+  browL.position.set(0.042, 0.042, 0.11);
+  const browR = new THREE.Mesh(browGeo, featMat);
+  browR.position.set(-0.042, 0.042, 0.11);
+  const mouth = new THREE.Mesh(mouthGeo, featMat);
+  mouth.position.set(0, -0.042, 0.11);
+  dHead.add(eyeL, eyeR, browL, browR, mouth);
+
   driverModel.add(dTorso, dHead);
+  disposables.push(eyeGeo, browGeo, mouthGeo, featMat);
+
+  if (isPoliceCruiser) {
+    // Police uniform details (silver chest badge + peaked LCPD cap + passenger officer)
+    const badgeGeo = new THREE.BoxGeometry(0.06, 0.06, 0.02);
+    const badgeMesh = new THREE.Mesh(badgeGeo, metalMat);
+    badgeMesh.position.set(0.08, 0.1, 0.105);
+    const collarGeo = new THREE.BoxGeometry(0.16, 0.06, 0.21);
+    const collarMat = new THREE.MeshStandardMaterial({ color: 0x60a5fa, roughness: 0.65 });
+    const collarMesh = new THREE.Mesh(collarGeo, collarMat);
+    collarMesh.position.set(0, 0.2, 0);
+    dTorso.add(badgeMesh, collarMesh);
+
+    const capCrownGeo = new THREE.CylinderGeometry(0.125, 0.118, 0.075, 12);
+    const capBrimGeo = new THREE.BoxGeometry(0.19, 0.016, 0.12);
+    const capShieldGeo = new THREE.BoxGeometry(0.036, 0.036, 0.02);
+    const goldMat = new THREE.MeshStandardMaterial({ color: 0xfacc15, metalness: 0.85, roughness: 0.25 });
+    const buildCap = () => {
+      const cap = new THREE.Group();
+      const crown = new THREE.Mesh(capCrownGeo, torsoMat);
+      crown.position.y = 0.105;
+      const brim = new THREE.Mesh(capBrimGeo, darkTrimMat);
+      brim.position.set(0, 0.072, 0.115);
+      brim.rotation.x = 0.14;
+      const shield = new THREE.Mesh(capShieldGeo, goldMat);
+      shield.position.set(0, 0.11, 0.122);
+      cap.add(crown, brim, shield);
+      return cap;
+    };
+    dHead.add(buildCap());
+
+    // Front-passenger police officer sitting alongside the driver
+    const passengerOfficer = new THREE.Group();
+    passengerOfficer.position.set(-0.72, 0, 0);
+    const pTorso = new THREE.Mesh(driverTorsoGeo, torsoMat);
+    pTorso.position.y = 0.04;
+    const pBadge = new THREE.Mesh(badgeGeo, metalMat);
+    pBadge.position.set(0.08, 0.1, 0.105);
+    pTorso.add(pBadge);
+    const pHead = new THREE.Mesh(driverHeadGeo, driverSkinMat);
+    pHead.position.y = 0.29;
+    const pEyeL = new THREE.Mesh(eyeGeo, featMat);
+    pEyeL.position.set(0.042, 0.02, 0.112);
+    const pEyeR = new THREE.Mesh(eyeGeo, featMat);
+    pEyeR.position.set(-0.042, 0.02, 0.112);
+    const pMouth = new THREE.Mesh(mouthGeo, featMat);
+    pMouth.position.set(0, -0.042, 0.11);
+    pHead.add(pEyeL, pEyeR, pMouth, buildCap());
+    passengerOfficer.add(pTorso, pHead);
+    driverModel.add(passengerOfficer);
+
+    disposables.push(badgeGeo, collarGeo, collarMat, capCrownGeo, capBrimGeo, capShieldGeo, goldMat);
+  }
+
+  // Pistol arm attachment on driverModel (visible during intro pursuit!)
+  const driverPistol = new THREE.Group();
+  driverPistol.position.set(0.18, 0.18, -0.04);
+  const dpArmGeo = new THREE.BoxGeometry(0.08, 0.08, 0.34);
+  const dpGunGeo = new THREE.BoxGeometry(0.045, 0.065, 0.22);
+  const dpArm = new THREE.Mesh(dpArmGeo, driverJacketMat);
+  dpArm.position.set(0, 0, -0.14);
+  const dpGun = new THREE.Mesh(dpGunGeo, darkTrimMat);
+  dpGun.position.set(0, 0.025, -0.34);
+  driverPistol.add(dpArm, dpGun);
+  driverPistol.visible = false;
+  driverModel.add(driverPistol);
+  disposables.push(dpArmGeo, dpGunGeo);
+  if (torsoMat !== driverJacketMat) {
+    disposables.push(torsoMat);
+  }
+
   driverModel.visible = isNpcTraffic;
   car.add(driverModel);
 
@@ -411,25 +530,56 @@ export function createDriveableVehicle(
   car.add(steeringWheel);
 
   const roofLen =
-    variant === 'suv'
-      ? 2.85
-      : variant === 'van'
-        ? 3.15
-        : variant === 'pickup'
-          ? 1.15
-          : variant === 'coupe'
-            ? 1.55
-            : 1.98;
+    isGarbageTruck
+      ? 1.75
+      : variant === 'suv'
+        ? 2.85
+        : variant === 'van'
+          ? 3.15
+          : variant === 'pickup'
+            ? 1.15
+            : variant === 'coupe'
+              ? 1.55
+              : 1.98;
   const roofZ =
-    variant === 'suv' || variant === 'van'
-      ? -0.52
-      : variant === 'pickup'
-        ? 0.28
-        : -0.15;
-  const roofGeo = new THREE.BoxGeometry(1.66, 0.08, roofLen);
+    isGarbageTruck
+      ? 1.85
+      : variant === 'suv' || variant === 'van'
+        ? -0.52
+        : variant === 'pickup'
+          ? 0.28
+          : -0.15;
+  const roofGeo = new THREE.BoxGeometry(isGarbageTruck ? 2.08 : 1.66, 0.08, roofLen);
   const roof = new THREE.Mesh(roofGeo, bodyMat);
   roof.position.set(0, roofH, roofZ);
   car.add(roof);
+
+  let beaconMesh: THREE.Mesh | undefined;
+  if (isGarbageTruck) {
+    // Sanitation Cab Lower Front & Massive Rear Hopper Compactor
+    const cabFrontGeo = new THREE.BoxGeometry(2.14, 1.05, 1.85);
+    const cabFront = new THREE.Mesh(cabFrontGeo, bodyMat);
+    cabFront.position.set(0, chassisY + 0.62, 1.98);
+    cabFront.castShadow = true;
+    const hopperGeo = new THREE.BoxGeometry(2.28, 2.2, 3.85);
+    const hopper = new THREE.Mesh(hopperGeo, bodyMat);
+    hopper.position.set(0, chassisY + 1.28, -1.05);
+    hopper.castShadow = true;
+    const stripeMat = new THREE.MeshStandardMaterial({ color: 0xfef08a, roughness: 0.45 });
+    const stripeGeo = new THREE.BoxGeometry(2.32, 0.16, 3.88);
+    const stripe = new THREE.Mesh(stripeGeo, stripeMat);
+    stripe.position.set(0, chassisY + 0.88, -1.05);
+    const beaconGeo = new THREE.CylinderGeometry(0.16, 0.18, 0.2, 10);
+    const beaconMat = new THREE.MeshStandardMaterial({
+      color: 0xf97316,
+      emissive: 0xf97316,
+      emissiveIntensity: 2.2,
+    });
+    beaconMesh = new THREE.Mesh(beaconGeo, beaconMat);
+    beaconMesh.position.set(0, roofH + 0.14, 2.15);
+    car.add(cabFront, hopper, stripe, beaconMesh);
+    disposables.push(cabFrontGeo, hopperGeo, stripeMat, stripeGeo, beaconGeo, beaconMat);
+  }
 
   // Variant-specific bodywork silhouettes!
   if (variant === 'coupe' || variant === 'muscle') {
@@ -476,48 +626,159 @@ export function createDriveableVehicle(
     disposables.push(bedWallGeo, tailGeo);
   }
 
-  const windshieldGeo = new THREE.BoxGeometry(1.54, 0.48, 0.08);
+  const windshieldGeo = new THREE.BoxGeometry(isGarbageTruck ? 1.88 : 1.54, isGarbageTruck ? 0.68 : 0.48, 0.08);
   const windshield = new THREE.Mesh(windshieldGeo, carGlassMat);
-  windshield.position.set(0, chassisY + 0.66, 0.88);
-  windshield.rotation.x = -0.52;
+  windshield.position.set(0, isGarbageTruck ? roofH - 0.42 : chassisY + 0.66, isGarbageTruck ? 2.75 : 0.88);
+  windshield.rotation.x = isGarbageTruck ? -0.14 : -0.52;
   car.add(windshield);
 
-  const sideWinGeo = new THREE.BoxGeometry(1.66, 0.44, variant === 'pickup' ? 0.95 : 1.68);
+  // Procedural bullet hole + radiating glass cracks + slight blood splatter decal on windshield
+  const decalCanvas = document.createElement('canvas');
+  decalCanvas.width = 512;
+  decalCanvas.height = 256;
+  const dctx = decalCanvas.getContext('2d');
+  if (dctx) {
+    dctx.clearRect(0, 0, 512, 256);
+    const hx = 379; // Aligned directly over driver (+0.36m local X)
+    const hy = 122;
+    // Slight blood splatter droplets near/beside the bullet hole (leaving officer face visible!)
+    const bloodSpots = [
+      [hx + 22, hy + 18, 6.5, 0.52],
+      [hx + 34, hy + 28, 4.2, 0.48],
+      [hx + 16, hy + 38, 3.4, 0.42],
+      [hx - 18, hy + 24, 4.5, 0.45],
+      [hx + 46, hy + 12, 3.0, 0.38],
+      [hx + 28, hy - 14, 2.8, 0.36],
+      [hx + 12, hy + 10, 5.2, 0.55],
+    ];
+    for (const [bx, by, br, ba] of bloodSpots) {
+      dctx.fillStyle = `rgba(153, 27, 27, ${ba})`;
+      dctx.beginPath();
+      dctx.ellipse(bx, by, br * 1.15, br * 0.85, 0.4, 0, Math.PI * 2);
+      dctx.fill();
+    }
+    // Radiating glass cracks around bullet entry hole
+    dctx.strokeStyle = 'rgba(224, 242, 254, 0.88)';
+    const rayAngles = [0.1, 0.55, 1.05, 1.48, 2.0, 2.48, 2.95, 3.45, 3.92, 4.45, 4.95, 5.45, 5.95];
+    rayAngles.forEach((ang, idx) => {
+      const len = 34 + ((idx * 19) % 52);
+      dctx.lineWidth = idx % 3 === 0 ? 2.1 : 1.3;
+      dctx.beginPath();
+      dctx.moveTo(hx + Math.cos(ang) * 5, hy + Math.sin(ang) * 5);
+      const midX = hx + Math.cos(ang + 0.08) * (len * 0.52);
+      const midY = hy + Math.sin(ang + 0.08) * (len * 0.52);
+      dctx.lineTo(midX, midY);
+      dctx.lineTo(hx + Math.cos(ang - 0.05) * len, hy + Math.sin(ang - 0.05) * len);
+      dctx.stroke();
+    });
+    for (const ringR of [15, 32]) {
+      dctx.lineWidth = 1.1;
+      dctx.strokeStyle = 'rgba(224, 242, 254, 0.65)';
+      dctx.beginPath();
+      dctx.arc(hx, hy, ringR, 0.2, Math.PI * 1.85);
+      dctx.stroke();
+    }
+    // Small dark bullet puncture hole + frosted white chip ring
+    dctx.fillStyle = 'rgba(240, 249, 255, 0.92)';
+    dctx.beginPath();
+    dctx.arc(hx, hy, 7.2, 0, Math.PI * 2);
+    dctx.fill();
+    dctx.fillStyle = 'rgba(10, 12, 16, 0.95)';
+    dctx.beginPath();
+    dctx.arc(hx, hy, 4.4, 0, Math.PI * 2);
+    dctx.fill();
+  }
+  const bloodDecalTex = new THREE.CanvasTexture(decalCanvas);
+  bloodDecalTex.colorSpace = THREE.SRGBColorSpace;
+  const bloodDecalGeo = new THREE.PlaneGeometry(1.5, 0.46);
+  const bloodDecalMat = new THREE.MeshBasicMaterial({
+    map: bloodDecalTex,
+    transparent: true,
+    opacity: 0.96,
+    side: THREE.DoubleSide,
+    depthWrite: false,
+    polygonOffset: true,
+    polygonOffsetFactor: -1,
+    polygonOffsetUnits: -1,
+  });
+  const bloodDecal = new THREE.Mesh(bloodDecalGeo, bloodDecalMat);
+  bloodDecal.position.set(0, chassisY + 0.67, 0.924);
+  bloodDecal.rotation.x = -0.52;
+  bloodDecal.visible = false;
+  car.add(bloodDecal);
+  disposables.push(bloodDecalTex, bloodDecalGeo, bloodDecalMat);
+
+  const sideWinGeo = isGarbageTruck
+    ? new THREE.BoxGeometry(1.98, 0.56, 1.32)
+    : new THREE.BoxGeometry(0.06, 0.42, variant === 'pickup' ? 0.95 : 1.66);
   const sideWindows = new THREE.Mesh(sideWinGeo, carGlassMat);
-  sideWindows.position.set(0, chassisY + 0.64, variant === 'pickup' ? 0.28 : -0.2);
+  if (isGarbageTruck) {
+    sideWindows.position.set(0, roofH - 0.42, 1.82);
+  } else {
+    // Passenger (-X) side glass, leaving front-left (+X) driver window exclusively openable via leftWindowPane
+    sideWindows.position.set(-0.89, chassisY + 0.62, variant === 'pickup' ? 0.28 : -0.2);
+    const rearWinGeo = new THREE.BoxGeometry(1.52, 0.44, 0.07);
+    const rearWinPane = new THREE.Mesh(rearWinGeo, carGlassMat);
+    rearWinPane.position.set(0.89, 0.04, variant === 'pickup' ? -0.46 : -0.84);
+    rearWinPane.rotation.x = 0.45;
+    sideWindows.add(rearWinPane);
+    disposables.push(rearWinGeo);
+    if (variant !== 'pickup') {
+      const rearLeftWinGeo = new THREE.BoxGeometry(0.06, 0.42, 0.72);
+      const rearLeftPane = new THREE.Mesh(rearLeftWinGeo, carGlassMat);
+      rearLeftPane.position.set(1.78, 0, -0.48);
+      sideWindows.add(rearLeftPane);
+      disposables.push(rearLeftWinGeo);
+    }
+  }
   car.add(sideWindows);
+
+  // Separate roll-down driver window pane (+X side) for intro animation
+  const leftWinGeo = new THREE.BoxGeometry(0.06, 0.42, 0.74);
+  const leftWindowPane = new THREE.Mesh(leftWinGeo, carGlassMat);
+  leftWindowPane.position.set(isGarbageTruck ? 1.03 : 0.89, isGarbageTruck ? roofH - 0.42 : chassisY + 0.62, isGarbageTruck ? 1.85 : 0.1);
+  car.add(leftWindowPane);
+  disposables.push(leftWinGeo);
 
   const hoodGeo = new THREE.BoxGeometry(1.78, 0.14, 1.25);
   const hood = new THREE.Mesh(hoodGeo, bodyMat);
-  hood.position.set(0, chassisY + 0.3, 1.44);
+  hood.position.set(0, isGarbageTruck ? chassisY + 0.45 : chassisY + 0.3, isGarbageTruck ? 2.15 : 1.44);
   hood.castShadow = true;
-  car.add(hood);
+  if (!isGarbageTruck) car.add(hood);
 
-  const bumperGeo = new THREE.BoxGeometry(1.94, 0.24, 0.24);
+  const bumperGeo = new THREE.BoxGeometry(isGarbageTruck ? 2.24 : 1.94, isGarbageTruck ? 0.34 : 0.24, 0.26);
   const frontBumper = new THREE.Mesh(bumperGeo, darkTrimMat);
-  frontBumper.position.set(0, 0.44, chassisLen * 0.5 + 0.12);
+  frontBumper.position.set(0, 0.48, chassisLen * 0.5 + 0.12);
   car.add(frontBumper);
 
   const rearBumper = new THREE.Mesh(bumperGeo, darkTrimMat);
-  rearBumper.position.set(0, 0.44, -chassisLen * 0.5 - 0.12);
+  rearBumper.position.set(0, 0.48, -chassisLen * 0.5 - 0.12);
   car.add(rearBumper);
 
-  const doorGeo = new THREE.BoxGeometry(0.1, 0.56, 1.38);
+  const doorGeo = new THREE.BoxGeometry(0.1, isGarbageTruck ? 0.9 : 0.56, 1.38);
   const leftDoor = new THREE.Mesh(doorGeo, bodyMat);
-  leftDoor.position.set(0.94, chassisY + 0.1, 0.02);
+  leftDoor.position.set(isGarbageTruck ? 1.08 : 0.94, isGarbageTruck ? chassisY + 0.52 : chassisY + 0.1, isGarbageTruck ? 1.8 : 0.02);
   car.add(leftDoor);
 
   const rightDoor = new THREE.Mesh(doorGeo, bodyMat);
-  rightDoor.position.set(-0.94, chassisY + 0.1, 0.02);
+  rightDoor.position.set(isGarbageTruck ? -1.08 : -0.94, isGarbageTruck ? chassisY + 0.52 : chassisY + 0.1, isGarbageTruck ? 1.8 : 0.02);
   car.add(rightDoor);
 
   const wheels: THREE.Mesh[] = [];
-  for (const [wx, wz] of [
-    [-0.92, 1.36],
-    [0.92, 1.36],
-    [-0.92, -1.36],
-    [0.92, -1.36],
-  ]) {
+  const wheelCoords = isGarbageTruck
+    ? [
+        [-1.08, 1.95],
+        [1.08, 1.95],
+        [-1.08, -1.85],
+        [1.08, -1.85],
+      ]
+    : [
+        [-0.92, 1.36],
+        [0.92, 1.36],
+        [-0.92, -1.36],
+        [0.92, -1.36],
+      ];
+  for (const [wx, wz] of wheelCoords) {
     const w = new THREE.Mesh(wheelGeo, wheelMat);
     w.position.set(wx, wheelRadius, wz);
     car.add(w);
@@ -525,7 +786,7 @@ export function createDriveableVehicle(
   }
 
   const lampGeo = new THREE.BoxGeometry(0.32, 0.14, 0.08);
-  for (const lx of [-0.62, 0.62]) {
+  for (const lx of isGarbageTruck ? [-0.76, 0.76] : [-0.62, 0.62]) {
     const hl = new THREE.Mesh(lampGeo, headlightMat);
     hl.position.set(lx, chassisY + 0.1, chassisLen * 0.5 + 0.02);
     car.add(hl);
@@ -605,8 +866,10 @@ export function createDriveableVehicle(
     lampGeo,
   );
 
-  const halfX = Math.abs(Math.cos(rotY)) * 1.05 + Math.abs(Math.sin(rotY)) * 2.25;
-  const halfZ = Math.abs(Math.sin(rotY)) * 1.05 + Math.abs(Math.cos(rotY)) * 2.25;
+  const halfW = isGarbageTruck ? 1.25 : 1.05;
+  const halfL = isGarbageTruck ? 3.2 : 2.25;
+  const halfX = Math.abs(Math.cos(rotY)) * halfW + Math.abs(Math.sin(rotY)) * halfL;
+  const halfZ = Math.abs(Math.sin(rotY)) * halfW + Math.abs(Math.cos(rotY)) * halfL;
   const colliderIndex = colliders.length;
   colliders.push({
     minX: cx - halfX,
@@ -615,7 +878,7 @@ export function createDriveableVehicle(
     maxZ: cz + halfZ,
     minY: cy,
     height: cy + roofH + 0.15,
-    vaultable: true,
+    vaultable: !isGarbageTruck,
   });
 
   const maxSpeed =
@@ -631,13 +894,15 @@ export function createDriveableVehicle(
               ? 26
               : variant === 'van'
                 ? 23
-                : 29;
+                : variant === 'garbage_truck'
+                  ? 22
+                  : 29;
   const accel =
     variant === 'coupe' || variant === 'muscle'
       ? 24
       : variant === 'police'
         ? 22
-        : variant === 'van'
+        : variant === 'van' || variant === 'garbage_truck'
           ? 14
           : 18;
 
@@ -651,9 +916,14 @@ export function createDriveableVehicle(
     yaw: rotY,
     speed: 0,
     steer: 0,
-    health: variant === 'van' || variant === 'suv' ? 185 : 140,
+    health: isGarbageTruck ? 280 : variant === 'van' || variant === 'suv' ? 185 : 140,
     windshield,
     sideWindows,
+    leftWindowPane,
+    bloodDecal,
+    driverPistol,
+    driverHead: dHead,
+    beaconMesh,
     hood,
     frontBumper,
     rearBumper,
@@ -2860,40 +3130,51 @@ export function buildCityDistrict(
     });
   }
 
-  // 8e. SANITATION GARBAGE TRUCK PROP (West Neon Alleyways x = -64, z = -10)
+  // 8e. SANITATION GARBAGE TRUCK & TRASH COLLECTION SIDE MISSION STOPS (5 Downtown Piles)
+  const trashStops: TrashStopSpec[] = [];
   {
-    const gx = -64;
-    const gz = -10;
-    const truck = new THREE.Group();
-    truck.position.set(gx, 0.08, gz);
-    const truckGreenMat = new THREE.MeshStandardMaterial({ color: 0x166534, roughness: 0.55, metalness: 0.35 });
-    const cabGeo = new THREE.BoxGeometry(2.4, 2.3, 2.2);
-    const cab = new THREE.Mesh(cabGeo, truckGreenMat);
-    cab.position.set(0, 1.45, 2.4);
-    const hopperGeo = new THREE.BoxGeometry(2.5, 2.6, 5.2);
-    const hopper = new THREE.Mesh(hopperGeo, truckGreenMat);
-    hopper.position.set(0, 1.65, -1.4);
-    const beaconGeo = new THREE.CylinderGeometry(0.14, 0.14, 0.18, 8);
-    const beaconMat = new THREE.MeshStandardMaterial({ color: 0xf97316, emissive: 0xf97316, emissiveIntensity: 2.2 });
-    const beacon = new THREE.Mesh(beaconGeo, beaconMat);
-    beacon.position.set(0, 2.7, 2.6);
-    const wheelGeo = new THREE.CylinderGeometry(0.45, 0.45, 0.32, 12);
-    wheelGeo.rotateZ(Math.PI / 2);
-    for (const [wx, wz] of [[-1.15, 2.2], [1.15, 2.2], [-1.15, -2.5], [1.15, -2.5]]) {
-      const w = new THREE.Mesh(wheelGeo, darkTrimMat);
-      w.position.set(wx, 0.45, wz);
-      truck.add(w);
-    }
-    truck.add(cab, hopper, beacon);
-    group.add(truck);
-    disposables.push(truckGreenMat, cabGeo, hopperGeo, beaconGeo, beaconMat, wheelGeo);
-    colliders.push({
-      minX: gx - 1.35,
-      maxX: gx + 1.35,
-      minZ: gz - 4.1,
-      maxZ: gz + 3.6,
-      minY: 0,
-      height: 3.1,
+    const trashCoords: Array<[number, number]> = [
+      [-59, -8],
+      [-39, 24],
+      [-15.5, -20],
+      [15.5, -4],
+      [-11.5, 74],
+    ];
+    const bagMat = new THREE.MeshStandardMaterial({ color: 0x18181b, roughness: 0.78 });
+    const hazardBagMat = new THREE.MeshStandardMaterial({ color: 0x166534, roughness: 0.68 });
+    const ringMat = new THREE.MeshBasicMaterial({
+      color: 0x22c55e,
+      transparent: true,
+      opacity: 0.72,
+      side: THREE.DoubleSide,
+    });
+    const bagGeo = new THREE.SphereGeometry(0.42, 8, 7);
+    bagGeo.scale(1.15, 0.85, 1.05);
+    const ringGeo = new THREE.RingGeometry(1.1, 1.35, 22);
+    ringGeo.rotateX(-Math.PI / 2);
+    disposables.push(bagMat, hazardBagMat, ringMat, bagGeo, ringGeo);
+
+    trashCoords.forEach(([tx, tz], tIdx) => {
+      const tGroup = new THREE.Group();
+      tGroup.position.set(tx, 0.08, tz);
+      const b1 = new THREE.Mesh(bagGeo, bagMat);
+      b1.position.set(-0.32, 0.3, 0.15);
+      const b2 = new THREE.Mesh(bagGeo, bagMat);
+      b2.position.set(0.28, 0.28, -0.18);
+      const b3 = new THREE.Mesh(bagGeo, hazardBagMat);
+      b3.position.set(0.02, 0.62, 0.02);
+      const ringMesh = new THREE.Mesh(ringGeo, ringMat);
+      ringMesh.position.y = 0.04;
+      tGroup.add(b1, b2, b3, ringMesh);
+      group.add(tGroup);
+
+      trashStops.push({
+        id: `trash_${tIdx + 1}`,
+        pos: new THREE.Vector3(tx, 0.08, tz),
+        group: tGroup,
+        ringMesh,
+        collected: false,
+      });
     });
   }
 
@@ -3047,7 +3328,32 @@ export function buildCityDistrict(
         new THREE.Vector3(-111, 0.08, -111),
       ],
     },
-    // Primary LCPD Responding Patrol Cruiser
+    // Hero Drivable Sanitation Garbage Trucks (Downtown Depot + Central Rescue Truck)
+    {
+      x: -64,
+      z: -10,
+      rotY: 0,
+      locked: false,
+      isNpcTraffic: false,
+      variant: 'garbage_truck',
+    },
+    {
+      x: 4.5,
+      z: -98,
+      rotY: -Math.PI * 0.42,
+      locked: false,
+      isNpcTraffic: false,
+      variant: 'garbage_truck',
+    },
+    // LCPD Patrol Cruisers
+    {
+      x: -13.5,
+      z: -42,
+      rotY: Math.PI,
+      locked: true,
+      isNpcTraffic: false,
+      isPoliceCruiser: true,
+    },
     {
       x: 11.5,
       z: -48,
@@ -4128,5 +4434,6 @@ export function buildCityDistrict(
     planeBoardPos,
     supermarketCheckoutPos,
     extraMissions,
+    trashStops,
   };
 }

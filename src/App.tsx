@@ -3,12 +3,15 @@ import { GameHUD } from './components/GameHUD';
 import { AssassinEngine } from './game/AssassinEngine';
 import type {
   CameraPreset,
+  ConsumableItemId,
   DialogueMessage,
   GameSnapshot,
   HotelFloor,
   HotelRoomId,
   LanguageCode,
   OutfitId,
+  PlayMode,
+  RealismMode,
   ShopItemId,
   TalkTargetInfo,
   WeaponId,
@@ -17,6 +20,11 @@ import type {
 const INITIAL_SNAPSHOT: GameSnapshot = {
   phase: 'intro',
   language: 'en',
+  playMode: 'single',
+  realismMode: 'new',
+  mpRoomCode: 'OBSIDIAN-1',
+  mpConnectedPlayers: 1,
+  mpStatus: 'offline',
   weather: 'sunny',
   weatherVisibilityPct: 128,
   inGameTimeStr: '21:35',
@@ -37,6 +45,16 @@ const INITIAL_SNAPSHOT: GameSnapshot = {
   hasWine: false,
   wineDelivered: false,
   drunkTimer: 0,
+  consumableInventory: {
+    energy_drink: 0,
+    bento_meal: 0,
+    medkit: 0,
+    wine: 0,
+  },
+  equippedConsumable: null,
+  trashCollected: 0,
+  trashTotal: 5,
+  trashMissionDone: false,
   hotelFloor: 1,
   elevatorMenuOpen: false,
   phoneOpen: false,
@@ -111,8 +129,17 @@ export default function App() {
 
   const [snapshot, setSnapshot] = useState<GameSnapshot>(INITIAL_SNAPSHOT);
   const [dockOpen, setDockOpen] = useState(false); // Minimal HUD by default
+  const [updatesOpen, setUpdatesOpen] = useState(false);
   const [muted, setMuted] = useState(false);
   const [contextLost, setContextLost] = useState(false);
+  const [mobileControlsEnabled, setMobileControlsEnabled] = useState(() => {
+    if (typeof window === 'undefined') return false;
+    return (
+      window.matchMedia?.('(pointer: coarse)')?.matches ||
+      navigator.maxTouchPoints > 0 ||
+      'ontouchstart' in window
+    );
+  });
 
   const [chatTarget, setChatTarget] = useState<TalkTargetInfo | null>(null);
   const [chatHistory, setChatHistory] = useState<DialogueMessage[]>([]);
@@ -120,6 +147,8 @@ export default function App() {
   const chatAbortRef = useRef<AbortController | null>(null);
   const snapshotRef = useRef<GameSnapshot>(INITIAL_SNAPSHOT);
   snapshotRef.current = snapshot;
+  const updatesOpenRef = useRef(false);
+  updatesOpenRef.current = updatesOpen;
 
   useEffect(() => {
     const mount = canvasMountRef.current;
@@ -137,13 +166,27 @@ export default function App() {
     engineRef.current = engine;
 
     const onKey = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      const typing = tag === 'INPUT' || tag === 'TEXTAREA';
+
       if (e.code === 'KeyH') {
-        const tag = (e.target as HTMLElement | null)?.tagName;
-        if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+        if (typing) return;
         setDockOpen((prev) => !prev);
       } else if (e.code === 'Escape') {
+        setUpdatesOpen(false);
         setChatTarget(null);
         engineRef.current?.setConversationActive(false);
+      } else if (
+        snapshotRef.current.phase === 'defeat' &&
+        !updatesOpenRef.current &&
+        !typing &&
+        (e.code === 'KeyR' || e.code === 'Enter' || e.code === 'Space')
+      ) {
+        e.preventDefault();
+        setChatTarget(null);
+        setChatHistory([]);
+        setChatLoading(false);
+        engineRef.current?.startGame();
       }
     };
     window.addEventListener('keydown', onKey);
@@ -156,14 +199,18 @@ export default function App() {
   }, []);
 
   const handleStartMission = useCallback(() => {
+    setUpdatesOpen(false);
     setChatTarget(null);
     setChatHistory([]);
+    setChatLoading(false);
     engineRef.current?.startGame();
   }, []);
 
   const handleRestart = useCallback(() => {
+    setUpdatesOpen(false);
     setChatTarget(null);
     setChatHistory([]);
+    setChatLoading(false);
     engineRef.current?.startGame();
   }, []);
 
@@ -301,6 +348,69 @@ export default function App() {
 
   const handleBuySupermarketItem = useCallback((itemId: ShopItemId) => {
     engineRef.current?.buySupermarketItem(itemId);
+  }, []);
+
+  const handleSetPlayMode = useCallback((mode: PlayMode, roomCode?: string) => {
+    engineRef.current?.setPlayMode(mode, roomCode);
+  }, []);
+
+  const handleSetRealismMode = useCallback((mode: RealismMode) => {
+    engineRef.current?.setRealismMode(mode);
+  }, []);
+
+  const handleEquipConsumable = useCallback((itemId: ConsumableItemId | null) => {
+    engineRef.current?.equipConsumable(itemId);
+  }, []);
+
+  const handleConsumeItem = useCallback(() => {
+    engineRef.current?.consumeEquippedItem();
+  }, []);
+
+  const handleMobileMoveStick = useCallback((x: number, z: number) => {
+    engineRef.current?.setVirtualMovement(x, z);
+  }, []);
+
+  const handleMobileSprintToggle = useCallback((active: boolean) => {
+    engineRef.current?.setVirtualSprint(active);
+  }, []);
+
+  const handleMobileDrivingInput = useCallback(
+    (throttle: number, steer: number, handbrake: boolean) => {
+      engineRef.current?.setVirtualDriving(throttle, steer, handbrake);
+    },
+    [],
+  );
+
+  const handleMobileAttack = useCallback(() => {
+    engineRef.current?.triggerMobileAttack();
+  }, []);
+
+  const handleMobileKunai = useCallback(() => {
+    engineRef.current?.triggerMobileKunai();
+  }, []);
+
+  const handleMobileInteract = useCallback(() => {
+    engineRef.current?.triggerMobileInteract();
+  }, []);
+
+  const handleMobileJump = useCallback(() => {
+    engineRef.current?.triggerMobileJump();
+  }, []);
+
+  const handleMobileCrouch = useCallback(() => {
+    engineRef.current?.triggerMobileCrouch();
+  }, []);
+
+  const handleMobileTalk = useCallback(() => {
+    engineRef.current?.triggerMobileTalk();
+  }, []);
+
+  const handleMobileSecondaryVehicle = useCallback(() => {
+    engineRef.current?.triggerMobileSecondaryVehicle();
+  }, []);
+
+  const handleMobileWeaponWheel = useCallback(() => {
+    engineRef.current?.triggerMobileWeaponWheel();
   }, []);
 
   const handleSendChat = useCallback(
@@ -453,11 +563,16 @@ export default function App() {
       <GameHUD
         snapshot={snapshot}
         dockOpen={dockOpen}
+        updatesOpen={updatesOpen}
         muted={muted}
+        mobileControlsEnabled={mobileControlsEnabled}
         chatTarget={chatTarget}
         chatHistory={chatHistory}
         chatLoading={chatLoading}
         onToggleDock={() => setDockOpen((prev) => !prev)}
+        onToggleMobileControls={() => setMobileControlsEnabled((prev) => !prev)}
+        onOpenUpdates={() => setUpdatesOpen(true)}
+        onCloseUpdates={() => setUpdatesOpen(false)}
         onStartMission={handleStartMission}
         onRestart={handleRestart}
         onCameraPreset={handleCameraPreset}
@@ -493,6 +608,21 @@ export default function App() {
         onSurrender={handleSurrender}
         onCloseSupermarket={handleCloseSupermarket}
         onBuySupermarketItem={handleBuySupermarketItem}
+        onSetPlayMode={handleSetPlayMode}
+        onSetRealismMode={handleSetRealismMode}
+        onEquipConsumable={handleEquipConsumable}
+        onConsumeItem={handleConsumeItem}
+        onMobileMoveStick={handleMobileMoveStick}
+        onMobileSprintToggle={handleMobileSprintToggle}
+        onMobileDrivingInput={handleMobileDrivingInput}
+        onMobileAttack={handleMobileAttack}
+        onMobileKunai={handleMobileKunai}
+        onMobileInteract={handleMobileInteract}
+        onMobileJump={handleMobileJump}
+        onMobileCrouch={handleMobileCrouch}
+        onMobileTalk={handleMobileTalk}
+        onMobileSecondaryVehicle={handleMobileSecondaryVehicle}
+        onMobileWeaponWheel={handleMobileWeaponWheel}
       />
     </div>
   );

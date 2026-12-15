@@ -12,6 +12,8 @@ import {
   DollarSign,
   Eye,
   FileKey2,
+  Gamepad2,
+  History,
   KeyRound,
   Lock,
   MessageSquare,
@@ -24,6 +26,7 @@ import {
   ShieldAlert,
   Shirt,
   ShoppingCart,
+  SlidersHorizontal,
   Smartphone,
   Star,
   Sun,
@@ -35,6 +38,7 @@ import {
 } from 'lucide-react';
 import type {
   CameraPreset,
+  ConsumableItemId,
   DialogueMessage,
   GameSnapshot,
   HotelFloor,
@@ -42,21 +46,29 @@ import type {
   LanguageCode,
   LimbId,
   OutfitId,
+  PlayMode,
+  RealismMode,
   ShopItemId,
   TalkTargetInfo,
   WeaponId,
 } from '../types/game';
 import { LANGUAGE_OPTIONS, UI_STRINGS } from '../i18n/translations';
+import { MobileControls } from './MobileControls';
 import { PhoneOverlay } from './PhoneOverlay';
 
 interface GameHUDProps {
   snapshot: GameSnapshot;
   dockOpen: boolean;
+  updatesOpen: boolean;
   muted: boolean;
+  mobileControlsEnabled: boolean;
   chatTarget: TalkTargetInfo | null;
   chatHistory: DialogueMessage[];
   chatLoading: boolean;
   onToggleDock: () => void;
+  onToggleMobileControls: () => void;
+  onOpenUpdates: () => void;
+  onCloseUpdates: () => void;
   onStartMission: () => void;
   onRestart: () => void;
   onCameraPreset: (preset: CameraPreset) => void;
@@ -94,6 +106,21 @@ interface GameHUDProps {
   onSurrender: () => void;
   onCloseSupermarket: () => void;
   onBuySupermarketItem: (itemId: ShopItemId) => void;
+  onSetPlayMode: (mode: PlayMode, roomCode?: string) => void;
+  onSetRealismMode: (mode: RealismMode) => void;
+  onEquipConsumable: (itemId: ConsumableItemId | null) => void;
+  onConsumeItem: () => void;
+  onMobileMoveStick: (x: number, z: number) => void;
+  onMobileSprintToggle: (active: boolean) => void;
+  onMobileDrivingInput: (throttle: number, steer: number, handbrake: boolean) => void;
+  onMobileAttack: () => void;
+  onMobileKunai: () => void;
+  onMobileInteract: () => void;
+  onMobileJump: () => void;
+  onMobileCrouch: () => void;
+  onMobileTalk: () => void;
+  onMobileSecondaryVehicle: () => void;
+  onMobileWeaponWheel: () => void;
 }
 
 const OUTFIT_SWATCHES: Array<{ id: OutfitId; color: string }> = [
@@ -342,11 +369,16 @@ const LockpickMinigameOverlay: React.FC<LockpickModalProps> = ({
 export const GameHUD: React.FC<GameHUDProps> = ({
   snapshot,
   dockOpen,
+  updatesOpen,
   muted,
+  mobileControlsEnabled,
   chatTarget,
   chatHistory,
   chatLoading,
   onToggleDock,
+  onToggleMobileControls,
+  onOpenUpdates,
+  onCloseUpdates,
   onStartMission,
   onRestart,
   onCameraPreset,
@@ -382,9 +414,29 @@ export const GameHUD: React.FC<GameHUDProps> = ({
   onSurrender,
   onCloseSupermarket,
   onBuySupermarketItem,
+  onSetPlayMode,
+  onSetRealismMode,
+  onEquipConsumable,
+  onConsumeItem,
+  onMobileMoveStick,
+  onMobileSprintToggle,
+  onMobileDrivingInput,
+  onMobileAttack,
+  onMobileKunai,
+  onMobileInteract,
+  onMobileJump,
+  onMobileCrouch,
+  onMobileTalk,
+  onMobileSecondaryVehicle,
+  onMobileWeaponWheel,
 }) => {
   const [chatInput, setChatInput] = useState('');
+  const [roomInput, setRoomInput] = useState(snapshot.mpRoomCode || 'OBSIDIAN-1');
   const t = UI_STRINGS[snapshot.language];
+
+  const ownedConsumables = (
+    ['energy_drink', 'bento_meal', 'medkit', 'wine'] as ConsumableItemId[]
+  ).filter((id) => (snapshot.consumableInventory[id] ?? 0) > 0);
 
   const anyInjured = (
     ['leftArm', 'rightArm', 'leftLeg', 'rightLeg', 'torso'] as LimbId[]
@@ -433,7 +485,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
           <button
             type="button"
             onClick={onSkipIntro}
-            className="rounded-lg border border-white/15 bg-[#090d16]/80 px-3.5 py-1.5 text-xs font-medium text-slate-200 hover:border-amber-400/60 hover:text-white transition-colors"
+            className="min-h-[44px] rounded-lg border border-white/15 bg-[#090d16]/80 px-4 py-2 text-xs font-medium text-slate-200 hover:border-amber-400/60 hover:text-white transition-colors"
           >
             {t.skipIntro}
           </button>
@@ -450,7 +502,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
 
       {/* Top Row: Minimal Vitals + Wanted Stars + Radar */}
       {snapshot.phase === 'playing' && snapshot.activeCinematic === 'none' && (
-        <div className="flex items-start justify-between p-4">
+        <div className="flex flex-wrap items-start justify-between gap-2 p-2.5 sm:p-4">
           <div className="pointer-events-auto flex items-center gap-3 rounded-xl border border-white/10 bg-[#090d16]/85 px-3 py-2.5 shadow-xl">
             {/* Compact Anatomical Silhouette */}
             <svg
@@ -640,32 +692,53 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                   <span>{t.supermarketMusicBadge}</span>
                 </div>
               )}
-              {snapshot.hasWine && (
-                <div className="flex items-center justify-between gap-2 text-[10px] text-rose-300">
-                  <span className="inline-flex items-center gap-1 font-semibold">
-                    <Wine className="h-3 w-3 shrink-0" />
-                    {t.hasWineTag}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={onDrinkWine}
-                    className="rounded border border-rose-400/40 bg-rose-950/60 px-1.5 py-0.5 text-[9px] font-bold uppercase text-rose-200 hover:bg-rose-800/70 transition-colors"
-                  >
-                    {t.drinkWineBtn}
-                  </button>
+              {ownedConsumables.length > 0 && (
+                <div className="space-y-1 border-t border-white/10 pt-1 text-[10px]">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex flex-wrap gap-1">
+                      {ownedConsumables.map((cid) => {
+                        const count = snapshot.consumableInventory[cid] ?? 0;
+                        const isEq = snapshot.equippedConsumable === cid;
+                        return (
+                          <button
+                            key={cid}
+                            type="button"
+                            onClick={() => onEquipConsumable(isEq ? null : cid)}
+                            className={`rounded border px-1.5 py-0.5 text-[9px] font-semibold transition-colors ${
+                              isEq
+                                ? 'border-amber-400 bg-amber-500/20 text-amber-200'
+                                : 'border-white/15 bg-slate-900/80 text-slate-300 hover:border-amber-400/50'
+                            }`}
+                          >
+                            {t.consumableNames[cid]} ×{count}
+                            {isEq ? ` (${t.equippedItemTag})` : ''}
+                          </button>
+                        );
+                      })}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={onConsumeItem}
+                      className="shrink-0 rounded border border-emerald-400/40 bg-emerald-950/60 px-2 py-0.5 text-[9px] font-bold uppercase text-emerald-200 hover:bg-emerald-800/70 transition-colors"
+                    >
+                      {t.consumeBtn}
+                    </button>
+                  </div>
                 </div>
               )}
               {(snapshot.activeSideMissions.length > 0 ||
                 snapshot.robbedHouses.length > 0 ||
-                snapshot.peopleHelped > 0) && (
+                snapshot.peopleHelped > 0 ||
+                snapshot.trashCollected > 0) && (
                 <div className="space-y-0.5 border-t border-white/10 pt-1 text-[10px]">
-                  <div className="flex items-center justify-between text-slate-400">
+                  <div className="flex items-center justify-between gap-2 text-slate-400">
                     <span className="font-semibold uppercase tracking-wider text-sky-300">
                       {t.sideMissionsTitle}
                     </span>
                     <span className="font-mono-num">
                       {t.missionBurglaryLabel}: {snapshot.robbedHouses.length}/3 ·{' '}
-                      {t.missionPoorTitle}: {snapshot.peopleHelped}/3
+                      {t.missionPoorTitle}: {snapshot.peopleHelped}/3 ·{' '}
+                      {t.trashLabel}: {snapshot.trashCollected}/{snapshot.trashTotal}
                     </span>
                   </div>
                   {snapshot.activeSideMissions.map((m) => (
@@ -680,6 +753,17 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                       {m.title}
                     </div>
                   ))}
+                </div>
+              )}
+              {snapshot.playMode === 'multi' && (
+                <div className="flex items-center justify-between border-t border-white/10 pt-1 text-[10px]">
+                  <span className="inline-flex items-center gap-1 font-semibold text-sky-300">
+                    <Users className="h-3 w-3 shrink-0" />
+                    {t.menuRoomCodeLabel}: {snapshot.mpRoomCode}
+                  </span>
+                  <span className="font-mono-num text-emerald-300">
+                    {snapshot.mpConnectedPlayers} {t.menuOnlinePlayers}
+                  </span>
                 </div>
               )}
               {snapshot.wantedPostersCount > 0 && (
@@ -821,8 +905,8 @@ export const GameHUD: React.FC<GameHUDProps> = ({
             </div>
           </div>
 
-          {/* Top-Right Language Selector + Aim Trigger */}
-          <div className="flex items-center gap-2">
+          {/* Top-Right Language Selector + Mobile Pad + Updates + Aim Trigger */}
+          <div className="flex flex-wrap items-center justify-end gap-1.5 sm:gap-2">
             <div
               className="pointer-events-auto flex items-center gap-0.5 rounded-lg border border-white/15 bg-[#090d16]/85 p-0.5"
               role="group"
@@ -844,7 +928,46 @@ export const GameHUD: React.FC<GameHUDProps> = ({
               ))}
             </div>
 
-            {!snapshot.pointerLocked &&
+            <button
+              type="button"
+              onClick={onToggleMobileControls}
+              aria-pressed={mobileControlsEnabled}
+              className={`pointer-events-auto flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                mobileControlsEnabled
+                  ? 'border-amber-400 bg-amber-500/20 text-amber-200'
+                  : 'border-white/15 bg-[#090d16]/92 text-slate-200 hover:border-amber-400/60 hover:text-white'
+              }`}
+            >
+              <Gamepad2 className="h-3.5 w-3.5 text-amber-400" />
+              <span className="hidden sm:inline">{t.mobileControlsBtn}</span>
+            </button>
+
+            {mobileControlsEnabled && (
+              <button
+                type="button"
+                onClick={onToggleDock}
+                aria-label={dockOpen ? t.hideControls : t.showControls}
+                className={`pointer-events-auto flex items-center gap-1 rounded-lg border px-2 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                  dockOpen
+                    ? 'border-sky-400 bg-sky-500/20 text-sky-200'
+                    : 'border-white/15 bg-[#090d16]/92 text-slate-200 hover:border-sky-400/60'
+                }`}
+              >
+                <SlidersHorizontal className="h-3.5 w-3.5 text-sky-400" />
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={onOpenUpdates}
+              className="pointer-events-auto flex items-center gap-1.5 rounded-lg border border-white/15 bg-[#090d16]/92 px-2.5 py-1.5 text-xs font-medium text-slate-200 hover:border-amber-400/60 hover:text-white transition-colors whitespace-nowrap shrink-0"
+            >
+              <History className="h-3.5 w-3.5 text-amber-400" />
+              <span className="hidden sm:inline">{t.updatesBtn}</span>
+            </button>
+
+            {!mobileControlsEnabled &&
+              !snapshot.pointerLocked &&
               !snapshot.weaponWheelOpen &&
               !snapshot.appearanceMenuOpen &&
               !snapshot.lockpickMinigameOpen &&
@@ -854,11 +977,12 @@ export const GameHUD: React.FC<GameHUDProps> = ({
               !snapshot.policeMenuOpen &&
               !snapshot.phoneOpen &&
               !snapshot.supermarketOpen &&
+              !updatesOpen &&
               !chatTarget && (
                 <button
                   type="button"
                   onClick={onLockPointer}
-                  className="pointer-events-auto flex items-center gap-1.5 rounded-lg border border-white/15 bg-[#090d16]/85 px-3 py-1.5 text-xs font-medium text-slate-200 hover:border-amber-400/60 hover:text-white transition-colors whitespace-nowrap shrink-0"
+                  className="pointer-events-auto flex items-center gap-1.5 rounded-lg border border-white/15 bg-[#090d16]/92 px-3 py-1.5 text-xs font-medium text-slate-200 hover:border-amber-400/60 hover:text-white transition-colors whitespace-nowrap shrink-0"
                 >
                   <Eye className="h-3.5 w-3.5 text-amber-400" />
                   {t.aimCamera}
@@ -1541,30 +1665,32 @@ export const GameHUD: React.FC<GameHUDProps> = ({
           </div>
         )}
 
-        {snapshot.phase === 'playing' && snapshot.activeCinematic === 'none' && (
-          <div
-            className="pointer-events-auto flex flex-col items-center transition-transform duration-200 ease-out"
-            style={{
-              transform: dockOpen ? 'translateY(0)' : 'translateY(calc(100% - 26px))',
-            }}
-          >
-            <button
-              type="button"
-              onClick={onToggleDock}
-              className="flex items-center gap-1.5 rounded-t-lg border border-b-0 border-white/12 bg-[#0a0f1a]/90 px-3 py-0.5 text-[11px] font-medium text-slate-300 hover:text-white transition-colors whitespace-nowrap shrink-0"
+        {snapshot.phase === 'playing' &&
+          snapshot.activeCinematic === 'none' &&
+          (!mobileControlsEnabled || dockOpen) && (
+            <div
+              className="pointer-events-auto z-30 flex flex-col items-center transition-transform duration-200 ease-out"
+              style={{
+                transform: dockOpen ? 'translateY(0)' : 'translateY(calc(100% - 26px))',
+              }}
             >
-              {dockOpen ? (
-                <>
-                  <ChevronDown className="h-3 w-3" />
-                  {t.hideControls}
-                </>
-              ) : (
-                <>
-                  <ChevronUp className="h-3 w-3" />
-                  {t.showControls}
-                </>
-              )}
-            </button>
+              <button
+                type="button"
+                onClick={onToggleDock}
+                className="flex items-center gap-1.5 rounded-t-lg border border-b-0 border-white/12 bg-[#0a0f1a]/90 px-3 py-0.5 text-[11px] font-medium text-slate-300 hover:text-white transition-colors whitespace-nowrap shrink-0"
+              >
+                {dockOpen ? (
+                  <>
+                    <ChevronDown className="h-3 w-3" />
+                    {t.hideControls}
+                  </>
+                ) : (
+                  <>
+                    <ChevronUp className="h-3 w-3" />
+                    {t.showControls}
+                  </>
+                )}
+              </button>
 
             <div className="flex flex-wrap items-center justify-center gap-2 rounded-xl border border-white/15 bg-[#090d16]/94 px-3.5 py-2.5 shadow-2xl max-w-[min(1040px,95vw)]">
               <div className="flex items-center gap-1 rounded-lg bg-slate-900/90 p-1 border border-white/10">
@@ -1663,8 +1789,28 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                 </button>
                 <button
                   type="button"
+                  onClick={onOpenUpdates}
+                  className="flex items-center gap-1.5 rounded-lg border border-white/12 bg-slate-900 px-2.5 py-1 text-xs font-medium text-slate-200 hover:border-amber-400/60 hover:text-white whitespace-nowrap shrink-0"
+                >
+                  <History className="h-3.5 w-3.5 text-amber-400" />
+                  {t.updatesBtn}
+                </button>
+                <button
+                  type="button"
+                  onClick={onToggleMobileControls}
+                  className={`flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium whitespace-nowrap shrink-0 ${
+                    mobileControlsEnabled
+                      ? 'border-amber-400 bg-amber-500/20 text-amber-200'
+                      : 'border-white/12 bg-slate-900 text-slate-200 hover:text-white'
+                  }`}
+                >
+                  <Gamepad2 className="h-3.5 w-3.5 text-amber-400" />
+                  {t.mobileControlsBtn}
+                </button>
+                <button
+                  type="button"
                   onClick={onRestart}
-                  className="flex items-center gap-1.5 rounded-lg border border-white/12 bg-slate-900 px-2.5 py-1 text-xs font-medium text-slate-200 hover:text-white"
+                  className="flex items-center gap-1.5 rounded-lg border border-white/12 bg-slate-900 px-2.5 py-1 text-xs font-medium text-slate-200 hover:text-white whitespace-nowrap shrink-0"
                 >
                   <RotateCcw className="h-3.5 w-3.5" />
                   {t.restart}
@@ -1675,12 +1821,48 @@ export const GameHUD: React.FC<GameHUDProps> = ({
         )}
       </div>
 
-      {/* Mission Briefing Overlay */}
+      {/* Multi-Touch Mobile Gameplay Controls */}
+      {mobileControlsEnabled &&
+        snapshot.phase === 'playing' &&
+        snapshot.activeCinematic === 'none' &&
+        !snapshot.isRagdoll &&
+        !snapshot.weaponWheelOpen &&
+        !snapshot.appearanceMenuOpen &&
+        !snapshot.lockpickMinigameOpen &&
+        !snapshot.hotelRoomMenuOpen &&
+        !snapshot.elevatorMenuOpen &&
+        !snapshot.ticketKioskOpen &&
+        !snapshot.policeMenuOpen &&
+        !snapshot.phoneOpen &&
+        !snapshot.supermarketOpen &&
+        !updatesOpen &&
+        !chatTarget && (
+          <MobileControls
+            snapshot={snapshot}
+            anyInjured={anyInjured}
+            onMoveStick={onMobileMoveStick}
+            onSprintToggle={onMobileSprintToggle}
+            onDrivingInput={onMobileDrivingInput}
+            onAttack={onMobileAttack}
+            onThrowKunai={onMobileKunai}
+            onInteract={onMobileInteract}
+            onJump={onMobileJump}
+            onCrouch={onMobileCrouch}
+            onOpenWheel={onMobileWeaponWheel}
+            onTalk={onMobileTalk}
+            onRegen={onTriggerRegen}
+            onSurrender={onSurrender}
+            onSecondaryVehicle={onMobileSecondaryVehicle}
+            onTogglePhone={onTogglePhone}
+          />
+        )}
+
+      {/* Main Menu Overlay (keeps 3D Garbage Truck & Wrecked Car visible on the right!) */}
       {snapshot.phase === 'briefing' && (
-        <div className="pointer-events-auto fixed inset-0 flex items-center justify-center bg-[#060911]/75 p-6">
-          <div className="w-full max-w-xl rounded-2xl border border-white/15 bg-[#0a0f1a] p-7 shadow-2xl">
+        <div className="pointer-events-auto fixed inset-0 flex items-center justify-start bg-gradient-to-r from-[#060911]/88 via-[#060911]/35 to-transparent p-6 sm:p-10">
+          <div className="max-h-[92vh] w-full max-w-md overflow-y-auto rounded-2xl border border-white/15 bg-[#0a0f1a]/92 p-6 shadow-2xl">
             <div className="flex items-center justify-between gap-3">
-              <div className="text-xs font-medium text-amber-400">
+              <div className="text-xs font-semibold uppercase tracking-wider text-amber-400">
                 {t.briefingTag}
               </div>
               <div
@@ -1704,14 +1886,121 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                 ))}
               </div>
             </div>
-            <h1 className="font-display mt-2 text-3xl font-bold tracking-tight text-white">
+
+            <h1 className="font-display mt-2.5 text-3xl font-bold tracking-tight text-white">
               {t.briefingTitle}
             </h1>
-            <p className="mt-3 text-sm leading-relaxed text-slate-300">
+            <p className="mt-2.5 text-xs leading-relaxed text-slate-300">
               {t.briefingDesc}
             </p>
 
-            <div className="mt-5 grid grid-cols-2 gap-x-6 gap-y-2 border-y border-white/10 py-4 text-xs text-slate-300">
+            {/* Classic Old vs New Realism & AI Mode Switcher */}
+            <div className="mt-4 space-y-2 rounded-xl border border-white/10 bg-slate-950/70 p-3">
+              <div className="flex items-center justify-between text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                <span>{t.menuModeLabel}</span>
+                <span
+                  className={
+                    snapshot.realismMode === 'new'
+                      ? 'text-sky-400'
+                      : 'text-slate-400'
+                  }
+                >
+                  {snapshot.realismMode === 'new'
+                    ? t.menuModeNew
+                    : t.menuModeClassic}
+                </span>
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => onSetRealismMode('classic')}
+                  className={`rounded-lg border px-3 py-2 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                    snapshot.realismMode === 'classic'
+                      ? 'border-slate-300 bg-slate-200 text-slate-950'
+                      : 'border-white/10 bg-slate-900 text-slate-200 hover:border-white/25'
+                  }`}
+                >
+                  {t.menuModeClassic}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onSetRealismMode('new')}
+                  className={`rounded-lg border px-3 py-2 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                    snapshot.realismMode === 'new'
+                      ? 'border-sky-400 bg-sky-500 text-slate-950'
+                      : 'border-white/10 bg-slate-900 text-slate-200 hover:border-white/25'
+                  }`}
+                >
+                  {t.menuModeNew}
+                </button>
+              </div>
+              <p className="text-[11px] leading-snug text-slate-400">
+                {snapshot.realismMode === 'new'
+                  ? t.menuModeNewDesc
+                  : t.menuModeClassicDesc}
+              </p>
+            </div>
+
+            {/* Single-Player vs Multiplayer Mode Switcher */}
+            <div className="mt-3 space-y-2 rounded-xl border border-white/10 bg-slate-950/70 p-3">
+              <div className="flex items-center justify-between text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                <span>{t.menuRoomCodeLabel}</span>
+                {snapshot.playMode === 'multi' && (
+                  <span className="font-mono-num text-emerald-400">
+                    {snapshot.mpStatus === 'connected'
+                      ? `${snapshot.mpConnectedPlayers} ${t.menuOnlinePlayers} · ${t.menuConnected}`
+                      : snapshot.mpStatus === 'connecting'
+                        ? t.menuConnecting
+                        : 'Offline'}
+                  </span>
+                )}
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => onSetPlayMode('single')}
+                  className={`rounded-lg border px-3 py-2 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                    snapshot.playMode === 'single'
+                      ? 'border-amber-400 bg-amber-500 text-slate-950'
+                      : 'border-white/10 bg-slate-900 text-slate-200 hover:border-white/25'
+                  }`}
+                >
+                  {t.menuSinglePlayer}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onSetPlayMode('multi', roomInput)}
+                  className={`rounded-lg border px-3 py-2 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                    snapshot.playMode === 'multi'
+                      ? 'border-emerald-400 bg-emerald-500 text-slate-950'
+                      : 'border-white/10 bg-slate-900 text-slate-200 hover:border-white/25'
+                  }`}
+                >
+                  {t.menuMultiplayer}
+                </button>
+              </div>
+              {snapshot.playMode === 'multi' && (
+                <div className="flex items-center gap-2 pt-1">
+                  <input
+                    type="text"
+                    value={roomInput}
+                    onChange={(e) => setRoomInput(e.target.value.toUpperCase())}
+                    maxLength={16}
+                    placeholder="OBSIDIAN-1"
+                    className="flex-1 rounded-md border border-white/15 bg-slate-900 px-2.5 py-1.5 font-mono-num text-xs text-white placeholder-slate-500 focus:border-emerald-400 focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => onSetPlayMode('multi', roomInput)}
+                    className="rounded-md border border-emerald-400/50 bg-emerald-950/60 px-3 py-1.5 text-[11px] font-semibold text-emerald-300 hover:bg-emerald-800/70 transition-colors"
+                  >
+                    {t.menuRoomCodeLabel}
+                  </button>
+                </div>
+              )}
+            </div>
+
+            <div className="mt-4 grid grid-cols-2 gap-x-5 gap-y-1.5 border-y border-white/10 py-3 text-[11px] text-slate-300">
               <div className="flex justify-between">
                 <span className="text-slate-400">{t.ctrlMove}</span>
                 <span className="font-mono-num text-white">WASD · Shift</span>
@@ -1730,7 +2019,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
               </div>
               <div className="flex justify-between">
                 <span className="text-slate-400">{t.ctrlAttack}</span>
-                <span className="font-mono-num text-white">LMB · RMB</span>
+                <span className="font-mono-num text-white">LMB · U</span>
               </div>
               <div className="flex justify-between">
                 <span className="text-slate-400">{t.ctrlRegen}</span>
@@ -1738,16 +2027,26 @@ export const GameHUD: React.FC<GameHUDProps> = ({
               </div>
             </div>
 
-            <div className="mt-6 flex items-center justify-between gap-4">
-              <span className="text-xs text-slate-400">
-                {t.briefingHint}
-              </span>
+            <div className="mt-5 flex items-center justify-between gap-2">
+              <div className="min-w-0 flex items-center gap-2.5">
+                <button
+                  type="button"
+                  onClick={onOpenUpdates}
+                  className="flex items-center gap-1.5 rounded-lg border border-white/15 bg-slate-900 px-3 py-2 text-xs font-semibold text-slate-200 hover:border-amber-400/60 hover:text-white transition-colors whitespace-nowrap shrink-0"
+                >
+                  <History className="h-3.5 w-3.5 text-amber-400" />
+                  {t.updatesBtn}
+                </button>
+                <span className="truncate text-[11px] text-slate-400">
+                  {t.garbageTruckTag}
+                </span>
+              </div>
               <button
                 type="button"
                 onClick={onStartMission}
-                className="rounded-lg bg-amber-500 px-6 py-2.5 text-sm font-semibold text-slate-950 hover:bg-amber-400 transition-colors whitespace-nowrap shrink-0"
+                className="rounded-lg bg-amber-500 px-5 py-2.5 text-sm font-semibold text-slate-950 hover:bg-amber-400 transition-colors whitespace-nowrap shrink-0"
               >
-                {t.enterCity}
+                {snapshot.playMode === 'multi' ? t.menuEnterMulti : t.enterCity}
               </button>
             </div>
           </div>
@@ -1756,8 +2055,8 @@ export const GameHUD: React.FC<GameHUDProps> = ({
 
       {/* Dramatic "WASTED" Death Screen (Ragdoll + Slow-Mo) */}
       {snapshot.phase === 'defeat' && (
-        <div className="pointer-events-auto fixed inset-0 z-40 flex flex-col items-center justify-center bg-[#180407]/55 p-6 text-center">
-          <div className="rounded-2xl border border-red-500/35 bg-[#090407]/90 px-12 py-8 shadow-2xl">
+        <div className="pointer-events-auto fixed inset-0 z-50 flex flex-col items-center justify-center bg-[#180407]/62 p-6 text-center">
+          <div className="rounded-2xl border border-red-500/35 bg-[#090407]/95 px-12 py-8 shadow-2xl">
             <h2 className="font-display text-6xl font-black tracking-[0.18em] text-red-500 drop-shadow-lg sm:text-7xl">
               {t.wastedTitle}
             </h2>
@@ -1768,20 +2067,25 @@ export const GameHUD: React.FC<GameHUDProps> = ({
               {t.survived} {formatTime(snapshot.elapsedSeconds)} · {t.wanted}{' '}
               {snapshot.wantedLevel}
             </div>
-            <button
-              type="button"
-              onClick={onRestart}
-              className="mt-6 rounded-lg bg-red-600 px-7 py-2.5 text-sm font-semibold text-white hover:bg-red-500 transition-colors"
-            >
-              {t.respawn}
-            </button>
+            <div className="mt-6 flex flex-col items-center gap-2">
+              <button
+                type="button"
+                onClick={onRestart}
+                className="rounded-lg bg-red-600 px-7 py-2.5 text-sm font-semibold text-white hover:bg-red-500 active:bg-red-700 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                {t.respawn}
+              </button>
+              <span className="font-mono-num text-[11px] text-slate-500">
+                R · Enter
+              </span>
+            </div>
           </div>
         </div>
       )}
 
       {/* Victory Overlay */}
       {snapshot.phase === 'victory' && (
-        <div className="pointer-events-auto fixed inset-0 z-40 flex items-center justify-center bg-[#060911]/80 p-6">
+        <div className="pointer-events-auto fixed inset-0 z-50 flex items-center justify-center bg-[#060911]/84 p-6">
           <div className="w-full max-w-md rounded-2xl border border-white/15 bg-[#0a0f1a] p-7 text-center shadow-2xl">
             <div className="text-xs font-semibold text-amber-400">
               {t.victoryTag}
@@ -1802,10 +2106,88 @@ export const GameHUD: React.FC<GameHUDProps> = ({
             <button
               type="button"
               onClick={onRestart}
-              className="mt-6 w-full rounded-lg bg-amber-500 px-5 py-2.5 text-sm font-semibold text-slate-950 hover:bg-amber-400 transition-colors"
+              className="mt-6 w-full rounded-lg bg-amber-500 px-5 py-2.5 text-sm font-semibold text-slate-950 hover:bg-amber-400 transition-colors whitespace-nowrap shrink-0"
             >
               {t.playAgain}
             </button>
+          </div>
+        </div>
+      )}
+
+      {/* Game Updates / Patch Notes Modal (Accessible from Main Menu & HUD) */}
+      {updatesOpen && (
+        <div className="pointer-events-auto fixed inset-0 z-50 flex items-center justify-center bg-[#05080f]/80 p-4">
+          <div className="flex max-h-[82vh] w-full max-w-2xl flex-col rounded-2xl border border-white/15 bg-[#090d16]/98 shadow-2xl">
+            <div className="flex items-start justify-between gap-4 border-b border-white/10 px-6 py-4">
+              <div>
+                <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-amber-400">
+                  <History className="h-4 w-4 shrink-0" />
+                  <span>{t.updatesBtn}</span>
+                </div>
+                <h2 className="font-display mt-1 text-xl font-bold text-white">
+                  {t.updatesTitle}
+                </h2>
+                <p className="mt-0.5 text-xs text-slate-400">
+                  {t.updatesSubtitle}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={onCloseUpdates}
+                className="rounded-lg p-1.5 text-slate-400 hover:bg-white/10 hover:text-white transition-colors shrink-0"
+                aria-label={t.updatesClose}
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="flex-1 divide-y divide-white/10 overflow-y-auto px-6 py-2">
+              {t.updatesEntries.map((entry) => (
+                <section key={entry.version} className="py-4">
+                  <div className="flex flex-wrap items-baseline gap-x-2.5 gap-y-1">
+                    <span
+                      className={`font-mono-num text-xs font-bold ${
+                        entry.isLatest ? 'text-amber-400' : 'text-sky-400'
+                      }`}
+                    >
+                      {entry.version}
+                    </span>
+                    {entry.isLatest && (
+                      <>
+                        <span aria-hidden="true" className="text-slate-600">
+                          ·
+                        </span>
+                        <span className="font-mono-num text-[11px] font-semibold text-amber-300">
+                          {t.updatesLatestTag}
+                        </span>
+                      </>
+                    )}
+                    <span aria-hidden="true" className="text-slate-600">
+                      ·
+                    </span>
+                    <h3 className="text-sm font-semibold text-white">
+                      {entry.title}
+                    </h3>
+                  </div>
+
+                  <ul className="mt-2 space-y-1.5 pl-4 text-xs leading-relaxed text-slate-300 list-disc marker:text-slate-600">
+                    {entry.items.map((item, idx) => (
+                      <li key={idx}>{item}</li>
+                    ))}
+                  </ul>
+                </section>
+              ))}
+            </div>
+
+            <div className="flex items-center justify-end border-t border-white/10 px-6 py-3">
+              <button
+                type="button"
+                onClick={onCloseUpdates}
+                className="rounded-lg bg-amber-500 px-5 py-2 text-xs font-semibold text-slate-950 hover:bg-amber-400 transition-colors whitespace-nowrap shrink-0"
+              >
+                {t.updatesClose}
+              </button>
+            </div>
           </div>
         </div>
       )}

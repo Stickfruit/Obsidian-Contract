@@ -593,6 +593,94 @@ export const VOICE_CATALOG: Record<string, VoiceLineDef> = {
     style: 'Very deep, calm male assassin baritone confirming side contract transfer',
     text: 'Side contract complete. Offshore funds cleared.',
   },
+  intro_chase_shot: {
+    id: 'intro_chase_shot',
+    speaker: 'Vesper (Assassin)',
+    role: 'assassin',
+    voiceName: 'Fenrir',
+    style: 'Cool, lethal assassin smirk muttering while shooting behind at a pursuing police car',
+    text: 'Keep up if you can, officer.',
+  },
+  intro_saved_p2: {
+    id: 'intro_saved_p2',
+    speaker: 'Partner (Garbage Truck)',
+    role: 'civilian',
+    voiceName: 'Puck',
+    style: 'Gritty, urgent ally shouting from the cab of a heavy garbage truck',
+    text: 'Hang tight! Just pulled you off that concrete wall.',
+  },
+  trash_pickup: {
+    id: 'trash_pickup',
+    speaker: 'Sanitation Dispatch',
+    role: 'civilian',
+    voiceName: 'Charon',
+    style: 'Crisp city dispatch voice confirming waste collection stop',
+    text: 'Trash bag loaded into the compactor.',
+  },
+  trash_complete: {
+    id: 'trash_complete',
+    speaker: 'Sanitation Dispatch',
+    role: 'civilian',
+    voiceName: 'Charon',
+    style: 'Satisfied city dispatch voice confirming route payout',
+    text: 'Sanitation route cleared. Full bonus transferred.',
+  },
+  consume_item: {
+    id: 'consume_item',
+    speaker: 'Vesper (Assassin)',
+    role: 'assassin',
+    voiceName: 'Fenrir',
+    style: 'Low, composed assassin exhale feeling restored',
+    text: 'Refreshed and back at full edge.',
+  },
+  npc_surrender: {
+    id: 'npc_surrender',
+    speaker: 'Citizen',
+    role: 'civilian',
+    voiceName: 'Puck',
+    style: 'Terrified pedestrian dropping everything and raising both hands in panic',
+    text: "Don't shoot! Please, take whatever—I'm dropping it!",
+  },
+  npc_dodge_car: {
+    id: 'npc_dodge_car',
+    speaker: 'Citizen',
+    role: 'civilian',
+    voiceName: 'Zephyr',
+    style: 'Startled pedestrian leaping out of the path of a speeding vehicle',
+    text: 'Watch out! Crazy driver!',
+  },
+  npc_social_1: {
+    id: 'npc_social_1',
+    speaker: 'Citizen',
+    role: 'civilian',
+    voiceName: 'Puck',
+    style: 'Casual street pedestrian chatting with a passerby',
+    text: 'Did you hear the sirens near Central Avenue earlier?',
+  },
+  npc_social_2: {
+    id: 'npc_social_2',
+    speaker: 'Citizen',
+    role: 'civilian',
+    voiceName: 'Charon',
+    style: 'Relaxed street pedestrian replying during a quick sidewalk conversation',
+    text: 'Yeah, city stays wild after dark. Stay safe out there.',
+  },
+  carjack_yank: {
+    id: 'carjack_yank',
+    speaker: 'Vesper (Assassin)',
+    role: 'assassin',
+    voiceName: 'Fenrir',
+    style: 'Sharp, commanding growl yanking a motorist out of the driver seat',
+    text: 'Out of the car! Now!',
+  },
+  carjack_driver: {
+    id: 'carjack_driver',
+    speaker: 'Motorist',
+    role: 'civilian',
+    voiceName: 'Puck',
+    style: 'Shocked driver yelling while pulled out onto the asphalt',
+    text: 'Hey! What are you doing—my car!',
+  },
 };
 
 interface ActiveSpatialVoice {
@@ -2360,6 +2448,74 @@ export class SoundAndVoiceEngine {
     lp.connect(g);
     g.connect(this.masterGain);
     src.start(now);
+  }
+
+  public playConsumeItem() {
+    const ctx = this.ensureContext();
+    if (!ctx || !this.masterGain || this.muted) return;
+    const now = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const g = ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(340, now);
+    osc.frequency.exponentialRampToValueAtTime(680, now + 0.16);
+    g.gain.setValueAtTime(0.18, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.22);
+    osc.connect(g);
+    g.connect(this.masterGain);
+    osc.start(now);
+    osc.stop(now + 0.24);
+  }
+
+  public playTrashCompactor() {
+    const ctx = this.ensureContext();
+    if (!ctx || !this.masterGain || this.muted) return;
+    const now = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const g = ctx.createGain();
+    osc.type = 'sawtooth';
+    osc.frequency.setValueAtTime(110, now);
+    osc.frequency.exponentialRampToValueAtTime(48, now + 0.32);
+    g.gain.setValueAtTime(0.22, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.35);
+    osc.connect(g);
+    g.connect(this.masterGain);
+    osc.start(now);
+    osc.stop(now + 0.38);
+  }
+
+  public playPropDrop() {
+    const ctx = this.ensureContext();
+    if (!ctx || !this.masterGain || this.muted) return;
+    const now = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const g = ctx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(260, now);
+    osc.frequency.exponentialRampToValueAtTime(95, now + 0.14);
+    g.gain.setValueAtTime(0.18, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.16);
+    osc.connect(g);
+    g.connect(this.masterGain);
+    osc.start(now);
+    osc.stop(now + 0.18);
+  }
+
+  public playCarjackScuffle() {
+    const ctx = this.ensureContext();
+    if (!ctx || !this.masterGain || this.muted) return;
+    const now = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const g = ctx.createGain();
+    osc.type = 'sawtooth';
+    osc.frequency.setValueAtTime(145, now);
+    osc.frequency.exponentialRampToValueAtTime(62, now + 0.24);
+    g.gain.setValueAtTime(0.24, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.26);
+    osc.connect(g);
+    g.connect(this.masterGain);
+    osc.start(now);
+    osc.stop(now + 0.28);
   }
 
   public dispose() {

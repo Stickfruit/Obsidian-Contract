@@ -876,7 +876,7 @@ export function buildPrisonMap(textures: ProceduralTextureSet): CityBuildResult 
   const yardGeo = new THREE.PlaneGeometry(230, 230);
   const yardMat = new THREE.MeshStandardMaterial({
     map: textures.asphaltMap,
-    color: 0x64748b,
+    color: 0x6b7078,
     roughness: 0.85,
   });
   const yardFloor = new THREE.Mesh(yardGeo, yardMat);
@@ -886,17 +886,18 @@ export function buildPrisonMap(textures: ProceduralTextureSet): CityBuildResult 
 
   const wallMat = new THREE.MeshStandardMaterial({
     map: textures.facadeConcreteMap,
-    color: 0x475569,
-    roughness: 0.85,
+    color: 0x858a92,
+    roughness: 0.86,
   });
   const darkMetalMat = new THREE.MeshStandardMaterial({
-    color: 0x1e293b,
-    roughness: 0.45,
-    metalness: 0.65,
+    color: 0x3f434a,
+    roughness: 0.48,
+    metalness: 0.58,
   });
   const floorTileMat = new THREE.MeshStandardMaterial({
     map: textures.interiorFloorMap,
-    roughness: 0.5,
+    color: 0x9ca3af,
+    roughness: 0.55,
   });
   const orangeMat = new THREE.MeshStandardMaterial({ color: 0xea580c, roughness: 0.7 });
   const barMat = new THREE.MeshStandardMaterial({ color: 0x94a3b8, metalness: 0.8, roughness: 0.28 });
@@ -1242,7 +1243,7 @@ export function buildPlaneIncidentMap(textures: ProceduralTextureSet): CityBuild
     wR.position.set(2.94, 1.55, rz);
     cabinGroup.add(wL, wR);
 
-    // Dual-seat rows on port & starboard sides (skip player starting row z = 12)
+    // Dual-seat rows on port & starboard sides (skip blocking collider at player starting row z = 12)
     if (rz < 10) {
       const sL = new THREE.Mesh(seatGeo, seatMat);
       sL.position.set(-2.05, 0.54, rz);
@@ -1255,6 +1256,22 @@ export function buildPlaneIncidentMap(textures: ProceduralTextureSet): CityBuild
       );
     }
   }
+
+  // Sculpted port-side passenger seat at z = 11.55 for the seated boarding intro (no collider)
+  const pSeatBaseGeo = new THREE.BoxGeometry(0.76, 0.44, 0.62);
+  const pSeatBackGeo = new THREE.BoxGeometry(0.74, 0.9, 0.16);
+  const pArmRestGeo = new THREE.BoxGeometry(0.08, 0.14, 0.56);
+  const pSeatBase = new THREE.Mesh(pSeatBaseGeo, seatMat);
+  pSeatBase.position.set(-1.82, 0.24, 11.58);
+  const pSeatBack = new THREE.Mesh(pSeatBackGeo, seatMat);
+  pSeatBack.position.set(-1.82, 0.72, 11.92);
+  pSeatBack.rotation.x = 0.14;
+  const pArmL = new THREE.Mesh(pArmRestGeo, fuselageWallMat);
+  pArmL.position.set(-2.22, 0.54, 11.62);
+  const pArmR = new THREE.Mesh(pArmRestGeo, fuselageWallMat);
+  pArmR.position.set(-1.42, 0.54, 11.62);
+  cabinGroup.add(pSeatBase, pSeatBack, pArmL, pArmR);
+  disposables.push(pSeatBaseGeo, pSeatBackGeo, pArmRestGeo);
 
   // Night Sky Clouds visible outside the windows
   const skyCloudGeo = new THREE.SphereGeometry(2.5, 8, 6);

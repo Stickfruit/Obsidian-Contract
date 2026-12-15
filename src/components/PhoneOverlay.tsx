@@ -233,6 +233,32 @@ export const PhoneOverlay: React.FC<PhoneOverlayProps> = ({
             ctx.fillStyle = '#a5f3fc';
             ctx.font = 'bold 11px monospace';
             ctx.fillText('OBSERVATORY RELAY · $750', 76, 26);
+          } else if (activeVideoId === 'vid_trash') {
+            // Trash Collector Route: Green Garbage Truck + Alley Trash Bags
+            const truckX = 48 + ((sec * 26) % 90);
+            // Road line
+            ctx.fillStyle = '#1e293b';
+            ctx.fillRect(16, 108, 288, 26);
+            // Green Garbage Truck silhouette
+            ctx.fillStyle = '#15803d';
+            ctx.fillRect(truckX, 74, 54, 34);
+            ctx.fillRect(truckX + 54, 84, 22, 24);
+            ctx.fillStyle = '#0f172a';
+            ctx.fillRect(truckX + 58, 88, 12, 10);
+            ctx.fillStyle = '#fb923c';
+            ctx.fillRect(truckX + 60, 80, 6, 4);
+            // Trash bags ahead
+            for (let b = 0; b < 3; b++) {
+              ctx.fillStyle = '#334155';
+              ctx.beginPath();
+              ctx.arc(215 + b * 24, 106, 8, 0, Math.PI * 2);
+              ctx.fill();
+              ctx.strokeStyle = '#22c55e';
+              ctx.stroke();
+            }
+            ctx.fillStyle = '#86efac';
+            ctx.font = 'bold 11px monospace';
+            ctx.fillText('SANITATION ROUTE · 5 STOPS', 64, 34);
           } else {
             // vid_wine: Neon Lounge Bottle -> Ravenscroft Villa Weapon Crate
             ctx.fillStyle = '#111827';

@@ -7,6 +7,7 @@ import type {
   CityCollider,
   CityLightAnchor,
   CityZone,
+  ConsumableItemId,
   GamePhase,
   GameSnapshot,
   HotelFloor,
@@ -19,8 +20,10 @@ import type {
   NpcAlertState,
   NpcRole,
   OutfitId,
+  PlayMode,
   PrisonNeeds,
   RadarBlip,
+  RealismMode,
   RegenStage,
   ShopItemId,
   SideMissionItem,
@@ -41,9 +44,11 @@ import {
   createAssassinRig,
   createNpcRig,
   createSeveredHeadWithSpineRig,
+  createSeveredNpcArmDebris,
   setAssassinWeaponVisual,
   updateClothPhysics,
   type AssassinRig,
+  type NpcHitZone,
   type NpcRig,
 } from './characterRig';
 import {
@@ -58,6 +63,7 @@ import {
   type HouseSpec,
   type PlaneWallBounds,
   type PrisonStationsSpec,
+  type TrashStopSpec,
   type UtilityPoleSpec,
   type WantedPosterSlot,
 } from './cityBuilder';
@@ -107,6 +113,40 @@ interface NpcEntity {
   isPoliceOfficer?: boolean;
   isPlayerFighter?: boolean;
   isCompanion?: boolean;
+  headYaw?: number;
+  headPitch?: number;
+  chatPartnerId?: string | null;
+  chatTimer?: number;
+  chatCooldown?: number;
+  dodgeTimer?: number;
+  dodgeDirX?: number;
+  dodgeDirZ?: number;
+  surrenderTimer?: number;
+  hasDroppedProp?: boolean;
+  knockdownTimer?: number;
+  hitFlinchTimer?: number;
+  wounds?: {
+    neck: boolean;
+    torso: boolean;
+    leftArm: boolean;
+    rightArm: boolean;
+    leftLeg: boolean;
+    rightLeg: boolean;
+  };
+  severedArm?: 'left' | 'right' | null;
+  activeGrabZone?: NpcHitZone | null;
+  woundGrabTimer?: number;
+  bleedRate?: number;
+  bleedAccum?: number;
+  bleedDecalAccum?: number;
+  lastBleedIsStealth?: boolean;
+  lastBleedHitDir?: THREE.Vector3 | null;
+  isThroatCollapsed?: boolean;
+  throatCollapseProgress?: number;
+  witnessTriggered?: boolean;
+  witnessPhase?: 'none' | 'shock_stop' | 'brisk_walk' | 'sprint';
+  witnessPhaseTimer?: number;
+  witnessFocusPos?: THREE.Vector3 | null;
   disposed: boolean;
 }
 
@@ -116,6 +156,7 @@ interface Projectile {
   velocity: THREE.Vector3;
   fromPlayer: boolean;
   isSilent: boolean;
+  isBlade?: boolean;
   damage: number;
   life: number;
 }
@@ -149,6 +190,46 @@ interface BirdEntity {
   orbitRadius: number;
 }
 
+interface RemotePlayerStatePayload {
+  id: string;
+  name: string;
+  mapId: string;
+  x: number;
+  y: number;
+  z: number;
+  yaw: number;
+  outfit: string;
+  weapon: string;
+  consumable: string | null;
+  inVehicle: boolean;
+  vehicleVariant: string | null;
+  speed: number;
+  crouching: boolean;
+  moving: boolean;
+}
+
+interface RemotePlayerVisual {
+  id: string;
+  name: string;
+  rig: AssassinRig;
+  carGroup: THREE.Group;
+  carBodyMat: THREE.MeshStandardMaterial;
+  carDisposables: Array<{ dispose: () => void }>;
+  targetPos: THREE.Vector3;
+  pos: THREE.Vector3;
+  targetYaw: number;
+  yaw: number;
+  mapId: string;
+  outfit: OutfitId;
+  weapon: WeaponId;
+  consumable: ConsumableItemId | null;
+  inVehicle: boolean;
+  vehicleVariant: string | null;
+  crouching: boolean;
+  moving: boolean;
+  walkPhase: number;
+}
+
 const LIMB_IDS: LimbId[] = [
   'leftArm',
   'rightArm',
@@ -174,6 +255,7 @@ const _camGoal = new THREE.Vector3();
 const _lookTarget = new THREE.Vector3();
 const _forward = new THREE.Vector3();
 const _right = new THREE.Vector3();
+const _camDir = new THREE.Vector3();
 const _skyTargetColor = new THREE.Color();
 const _fogTargetColor = new THREE.Color();
 const _hemiSkyTarget = new THREE.Color();
@@ -319,6 +401,7 @@ export class AssassinEngine {
   private wantedPosters: WantedPosterSlot[] = [];
   private npcSpawns: ReturnType<typeof buildCityDistrict>['npcSpawns'] = [];
   private disposables: Array<{ dispose: () => void }> = [];
+  private persistentDisposables: Array<{ dispose: () => void }> = [];
 
   private pointLightPool: THREE.PointLight[] = [];
 
@@ -350,8 +433,15 @@ export class AssassinEngine {
   private introTime = 0;
   private introCrashTime = -1;
   private introShake = 0;
+  private introWindowRolled = false;
+  private introShotFired = false;
+  private introBulletHit = false;
+  private introPoliceCrashed = false;
+  private introTruckSaved = false;
+  private introBulletMesh: THREE.Mesh | null = null;
 
   private currentOutfit: OutfitId = 'tactical';
+  private prePrisonOutfit: OutfitId = 'tactical';
   private wantedOutfitId: OutfitId = 'tactical';
   private appearanceMenuOpen = false;
   private activeCinematic: ActiveCinematic = 'none';
@@ -470,6 +560,32 @@ export class AssassinEngine {
   private helpedNpcIds = new Set<string>();
   private poorCelebrateTimer = new Map<string, number>();
 
+  private trashStops: TrashStopSpec[] = [];
+  private trashCollectedIds = new Set<string>();
+
+  private consumableInventory: Record<ConsumableItemId, number> = {
+    energy_drink: 0,
+    bento_meal: 0,
+    medkit: 0,
+    wine: 0,
+  };
+  private equippedConsumable: ConsumableItemId | null = null;
+
+  private playMode: PlayMode = 'single';
+  private realismMode: RealismMode = 'new';
+  private carjackCar: DriveableVehicleSpec | null = null;
+  private carjackNpc: NpcEntity | null = null;
+  private carjackStartPos = new THREE.Vector3();
+  private carjackPulledOut = false;
+  private playerFlinchTimer = 0;
+  private mpRoomCode = 'OBSIDIAN-1';
+  private mpStatus: 'offline' | 'connecting' | 'connected' = 'offline';
+  private mpConnectedPlayers = 1;
+  private ws: WebSocket | null = null;
+  private localClientId: string | null = null;
+  private mpSendAccum = 0;
+  private remotePlayers = new Map<string, RemotePlayerVisual>();
+
   private policeDispatch: {
     active: boolean;
     stage: 'idle' | 'driving' | 'halting' | 'blame_1' | 'blame_2' | 'arresting' | 'escorting';
@@ -525,6 +641,16 @@ export class AssassinEngine {
   private isMouseDragging = false;
   private lastMouseX = 0;
   private lastMouseY = 0;
+  private virtualMoveX = 0;
+  private virtualMoveZ = 0;
+  private virtualSprint = false;
+  private virtualThrottle = 0;
+  private virtualSteer = 0;
+  private virtualHandbrake = false;
+  private activeLookTouchId: number | null = null;
+  private lastLookTouchX = 0;
+  private lastLookTouchY = 0;
+  private isTouchLooking = false;
 
   private clock = new THREE.Clock();
   private frameId = 0;
@@ -591,6 +717,7 @@ export class AssassinEngine {
     this.renderer.domElement.style.display = 'block';
     this.renderer.domElement.style.width = '100%';
     this.renderer.domElement.style.height = '100%';
+    this.renderer.domElement.style.touchAction = 'none';
     container.appendChild(this.renderer.domElement);
 
     this.scene = new THREE.Scene();
@@ -662,7 +789,7 @@ export class AssassinEngine {
     this.assassin.root.position.copy(this.playerPos);
     setAssassinWeaponVisual(this.assassin, this.equippedWeapon);
     this.scene.add(this.assassin.root);
-    this.disposables.push(...this.assassin.disposables);
+    this.persistentDisposables.push(...this.assassin.disposables);
 
     const rainCount = 900;
     this.rainPositions = new Float32Array(rainCount * 3);
@@ -687,7 +814,7 @@ export class AssassinEngine {
     this.rainPoints.frustumCulled = false;
     this.rainPoints.visible = false;
     this.scene.add(this.rainPoints);
-    this.disposables.push(rainGeo, this.rainMat);
+    this.persistentDisposables.push(rainGeo, this.rainMat);
 
     this.sound = new SoundAndVoiceEngine(
       (cap) => {
@@ -715,43 +842,196 @@ export class AssassinEngine {
     this.startLoop();
   }
 
+  private getIntroVehicles() {
+    const playerCar = this.vehicles.find((v) => v.id === 'car_0') ?? this.vehicles[0];
+    const policeCars = this.vehicles.filter((v) => v.isPoliceCruiser);
+    const policeCar =
+      policeCars.find((v) => v.id === 'police_cruiser') ?? policeCars[0];
+    const policeCar2 = policeCars.find((v) => v !== policeCar);
+    const policeCar3 = policeCars.find(
+      (v) => v !== policeCar && v !== policeCar2,
+    );
+    const garbageTruck =
+      this.vehicles.find((v) => v.id === 'car_garbage_plaza') ??
+      this.vehicles.find((v) => v.variant === 'garbage_truck');
+    return { playerCar, policeCar, policeCar2, policeCar3, garbageTruck };
+  }
+
   private setupIntroState() {
     this.phase = 'intro';
     this.introTime = 0;
     this.introCrashTime = -1;
     this.introShake = 0;
+    this.introWindowRolled = false;
+    this.introShotFired = false;
+    this.introBulletHit = false;
+    this.introPoliceCrashed = false;
+    this.introTruckSaved = false;
     this.assassin.root.visible = false;
 
-    const car = this.vehicles[0];
-    if (car) {
-      car.position.set(-2.4, 0.08, 42);
-      car.yaw = Math.PI;
-      car.speed = 28;
-      car.driverHands.visible = false;
-      car.root.position.copy(car.position);
-      car.root.rotation.y = car.yaw;
-      const col = this.colliders[car.colliderIndex];
-      if (col) col.height = -1;
-      this.playerPos.copy(car.position);
+    if (!this.introBulletMesh) {
+      const bGeo = new THREE.SphereGeometry(0.03, 8, 6);
+      const bMat = new THREE.MeshBasicMaterial({ color: 0xfef08a });
+      this.introBulletMesh = new THREE.Mesh(bGeo, bMat);
+      this.introBulletMesh.scale.set(1, 1, 6);
+      this.scene.add(this.introBulletMesh);
     }
+    this.introBulletMesh.visible = false;
+
+    // Move stationary Central Avenue NPC cars onto side streets so the chase avenue is unobstructed
+    for (const tid of ['car_14', 'car_15']) {
+      const tc = this.vehicles.find((v) => v.id === tid);
+      if (tc) {
+        tc.position.set(tid === 'car_14' ? 54.9 : -54.9, 0.08, 12);
+        tc.root.position.copy(tc.position);
+      }
+    }
+
+    const { playerCar, policeCar, policeCar2, policeCar3, garbageTruck } =
+      this.getIntroVehicles();
+    if (playerCar) {
+      playerCar.isNpcTraffic = false;
+      playerCar.position.set(-2.4, 0.08, 86);
+      playerCar.yaw = Math.PI;
+      playerCar.speed = 24;
+      playerCar.driverHands.visible = false;
+      playerCar.driverModel.visible = true;
+      playerCar.driverModel.position.set(0.36, 0.96, -0.18);
+      playerCar.driverModel.rotation.set(0, 0, 0);
+      if (playerCar.driverPistol) playerCar.driverPistol.visible = false;
+      if (playerCar.leftWindowPane) {
+        playerCar.leftWindowPane.visible = true;
+        playerCar.leftWindowPane.position.y = 1.18;
+      }
+      playerCar.root.position.copy(playerCar.position);
+      playerCar.root.rotation.y = playerCar.yaw;
+      const col = this.colliders[playerCar.colliderIndex];
+      if (col) col.height = -1;
+      this.playerPos.copy(playerCar.position);
+    }
+
+    const setupPursuer = (
+      pc: DriveableVehicleSpec | undefined,
+      x: number,
+      z: number,
+    ) => {
+      if (!pc) return;
+      pc.isNpcTraffic = false;
+      pc.position.set(x, 0.08, z);
+      pc.yaw = Math.PI;
+      pc.speed = 24.5;
+      pc.driverModel.visible = true;
+      pc.driverModel.position.set(0.36, 0.96, -0.18);
+      pc.driverModel.rotation.set(0, 0, 0);
+      pc.windshieldBroken = false;
+      pc.windshield.visible = true;
+      pc.sideWindows.visible = true;
+      if (pc.bloodDecal) pc.bloodDecal.visible = false;
+      if (pc.driverHead) pc.driverHead.rotation.set(0, 0, 0);
+      pc.root.position.copy(pc.position);
+      pc.root.rotation.y = pc.yaw;
+      const col = this.colliders[pc.colliderIndex];
+      if (col) col.height = -1;
+    };
+
+    setupPursuer(policeCar, -2.4, 96.5);
+    setupPursuer(policeCar2, 2.2, 99.0);
+    setupPursuer(policeCar3, -0.6, 106.5);
+
+    if (garbageTruck) {
+      garbageTruck.isNpcTraffic = false;
+      garbageTruck.position.set(24, 0.08, -100.8);
+      garbageTruck.yaw = -Math.PI / 2;
+      garbageTruck.speed = 0;
+      garbageTruck.driverModel.visible = true;
+      garbageTruck.root.position.copy(garbageTruck.position);
+      garbageTruck.root.rotation.y = garbageTruck.yaw;
+      const col = this.colliders[garbageTruck.colliderIndex];
+      if (col) col.height = -1;
+    }
+
+    this.sound.playPoliceSiren();
   }
 
   public skipIntro() {
     if (this.phase !== 'intro') return;
-    const car = this.vehicles[0];
-    if (car && this.introCrashTime < 0) {
-      car.position.set(-2.4, 0.08, -111.7);
-      car.yaw = Math.PI;
-      car.speed = 0;
-      car.driverHands.visible = false;
-      car.root.position.copy(car.position);
-      car.root.rotation.y = car.yaw;
-      this.damageVehicleAt(car, 28, 'front');
+    if (this.introBulletMesh) this.introBulletMesh.visible = false;
+    const { playerCar, policeCar, policeCar2, policeCar3, garbageTruck } =
+      this.getIntroVehicles();
+    if (playerCar) {
+      playerCar.isNpcTraffic = false;
+      playerCar.position.set(-6.2, 0.08, -93.8);
+      playerCar.yaw = Math.PI + 0.92;
+      playerCar.speed = 0;
+      playerCar.driverHands.visible = false;
+      playerCar.driverModel.visible = false;
+      playerCar.driverModel.position.set(0.36, 0.96, -0.18);
+      playerCar.driverModel.rotation.set(0, 0, 0);
+      if (playerCar.driverPistol) playerCar.driverPistol.visible = false;
+      playerCar.root.position.copy(playerCar.position);
+      playerCar.root.rotation.y = playerCar.yaw;
+      if (this.introCrashTime < 0) {
+        this.damageVehicleAt(playerCar, 24, 'front');
+      }
     }
+    if (policeCar && !this.introPoliceCrashed) {
+      policeCar.position.set(1.3, 0.08, -18);
+      policeCar.yaw = Math.PI - 0.65;
+      policeCar.speed = 0;
+      policeCar.windshieldBroken = true;
+      policeCar.windshield.visible = true;
+      if (policeCar.bloodDecal) policeCar.bloodDecal.visible = true;
+      if (policeCar.driverHead) policeCar.driverHead.rotation.set(-0.32, 0.22, -0.34);
+      policeCar.root.position.copy(policeCar.position);
+      policeCar.root.rotation.y = policeCar.yaw;
+      this.damageVehicleAt(policeCar, 18, 'front');
+    }
+    if (policeCar2 && !this.introPoliceCrashed) {
+      policeCar2.position.set(3.2, 0.08, -21.2);
+      policeCar2.yaw = Math.PI + 0.42;
+      policeCar2.speed = 0;
+      policeCar2.root.position.copy(policeCar2.position);
+      policeCar2.root.rotation.y = policeCar2.yaw;
+      this.damageVehicleAt(policeCar2, 18, 'front');
+    }
+    if (policeCar3) {
+      policeCar3.position.set(-3.2, 0.08, -12);
+      policeCar3.yaw = Math.PI + 0.18;
+      policeCar3.speed = 0;
+      policeCar3.root.position.copy(policeCar3.position);
+      policeCar3.root.rotation.y = policeCar3.yaw;
+    }
+    if (garbageTruck) {
+      garbageTruck.isNpcTraffic = false;
+      garbageTruck.position.set(-2.2, 0.08, -98.6);
+      garbageTruck.yaw = -Math.PI * 0.62;
+      garbageTruck.speed = 0;
+      garbageTruck.driverModel.visible = true;
+      garbageTruck.root.position.copy(garbageTruck.position);
+      garbageTruck.root.rotation.y = garbageTruck.yaw;
+    }
+    this.introCrashTime = 6.9;
     this.phase = 'briefing';
     this.camera.fov = 58;
     this.camera.updateProjectionMatrix();
     this.emitSnapshot();
+  }
+
+  private clearParticlesAndDebris() {
+    this.projectiles.forEach((p) => this.scene.remove(p.mesh));
+    this.projectiles = [];
+    this.debris.forEach((d) => this.scene.remove(d.mesh));
+    this.debris = [];
+    this.bursts.forEach((b) => {
+      this.scene.remove(b.points);
+      try {
+        b.points.geometry.dispose();
+        (b.points.material as THREE.Material).dispose();
+      } catch {
+        // ignore shared disposal
+      }
+    });
+    this.bursts = [];
   }
 
   private rebuildWorld(mapId: MapId = 'city') {
@@ -776,7 +1056,13 @@ export class AssassinEngine {
 
     if (this.severedHeadRig) {
       this.scene.remove(this.severedHeadRig.group);
-      this.severedHeadRig.disposables.forEach((d) => d.dispose());
+      this.severedHeadRig.disposables.forEach((d) => {
+        try {
+          d.dispose();
+        } catch {
+          // ignore
+        }
+      });
       this.severedHeadRig = null;
     }
 
@@ -821,6 +1107,14 @@ export class AssassinEngine {
     this.planeBoardPos = built.planeBoardPos ?? null;
     this.supermarketCheckoutPos = built.supermarketCheckoutPos ?? null;
     this.extraMissions = built.extraMissions ?? [];
+    this.trashStops = built.trashStops ?? [];
+    for (const ts of this.trashStops) {
+      if (this.trashCollectedIds.has(ts.id)) {
+        ts.collected = true;
+        ts.group.visible = false;
+        ts.ringMesh.visible = false;
+      }
+    }
     for (const m of this.extraMissions) {
       const done =
         (m.id === 'bank_hack' && this.bankDataHacked) ||
@@ -865,11 +1159,12 @@ export class AssassinEngine {
   }
 
   public switchMap(mapId: MapId, spawnPos?: THREE.Vector3) {
-    this.projectiles.forEach((p) => this.scene.remove(p.mesh));
-    this.projectiles = [];
-    this.debris.forEach((d) => this.scene.remove(d.mesh));
-    this.debris = [];
-    this.sound.setSupermarketMusic(false);
+    this.clearParticlesAndDebris();
+    try {
+      this.sound.setSupermarketMusic(false);
+    } catch {
+      // ignore audio error
+    }
 
     this.activeVehicle = null;
     this.assassin.root.visible = true;
@@ -886,8 +1181,21 @@ export class AssassinEngine {
     this.policeDispatch.stage = 'idle';
     this.inHoldingCell = false;
     this.fallPeakY = 0;
+    this.carjackCar = null;
+    this.carjackNpc = null;
+    this.carjackPulledOut = false;
 
     this.rebuildWorld(mapId);
+    if (mapId === 'prison') {
+      if (this.currentOutfit !== 'prisoner') {
+        this.prePrisonOutfit = this.currentOutfit;
+      }
+      this.currentOutfit = 'prisoner';
+      applyAssassinOutfit(this.assassin, 'prisoner');
+    } else if (this.currentOutfit === 'prisoner') {
+      this.currentOutfit = this.prePrisonOutfit;
+      applyAssassinOutfit(this.assassin, this.prePrisonOutfit);
+    }
     this.spawnNpcs();
 
     if (mapId !== 'plane_incident' && this.companionsRoster.length > 0) {
@@ -1011,14 +1319,51 @@ export class AssassinEngine {
     }
     this.npcs = [];
 
-    this.npcSpawns.forEach((s, idx) => {
+    const planePoliceSpawns: typeof this.npcSpawns =
+      this.currentMap === 'plane_incident' && this.realismMode === 'new'
+        ? [
+            {
+              id: 'officer_board_1',
+              name: 'Officer Miller (LCPD)',
+              role: 'marshal',
+              health: 95,
+              voiceName: 'Charon',
+              waypoints: [
+                new THREE.Vector3(-0.42, 0, -15.0),
+                new THREE.Vector3(-0.42, 0, -4.5),
+              ],
+            },
+            {
+              id: 'officer_board_2',
+              name: 'Officer Vance (LCPD)',
+              role: 'marshal',
+              health: 90,
+              voiceName: 'Puck',
+              waypoints: [
+                new THREE.Vector3(0.42, 0, -15.8),
+                new THREE.Vector3(0.45, 0, -6.2),
+              ],
+            },
+          ]
+        : this.npcSpawns;
+
+    planePoliceSpawns.forEach((s, idx) => {
       const start = s.waypoints[0].clone();
       const nextWp = s.waypoints[1] ?? start;
       const initYaw =
         s.waypoints.length > 1
           ? Math.atan2(nextWp.x - start.x, nextWp.z - start.z)
           : 0;
-      const rig = createNpcRig(s.role, this.textures, idx);
+      const isPlaneBoardOfficer =
+        this.currentMap === 'plane_incident' && this.realismMode === 'new';
+      const rig = createNpcRig(
+        isPlaneBoardOfficer ? 'police' : s.role,
+        this.textures,
+        idx,
+      );
+      if (isPlaneBoardOfficer) {
+        rig.weaponGroup.visible = true;
+      }
       rig.root.position.copy(start);
       rig.root.rotation.y = initYaw;
       this.scene.add(rig.root);
@@ -1054,7 +1399,28 @@ export class AssassinEngine {
         callTimer: 0,
         targetPosterId: null,
         posterHangTimer: 0,
+        isPoliceOfficer: isPlaneBoardOfficer ? true : undefined,
         isCompanion: false,
+        wounds: {
+          neck: false,
+          torso: false,
+          leftArm: false,
+          rightArm: false,
+          leftLeg: false,
+          rightLeg: false,
+        },
+        severedArm: null,
+        activeGrabZone: null,
+        woundGrabTimer: 0,
+        bleedRate: 0,
+        bleedAccum: 0,
+        bleedDecalAccum: 0,
+        isThroatCollapsed: false,
+        throatCollapseProgress: 0,
+        witnessTriggered: false,
+        witnessPhase: 'none',
+        witnessPhaseTimer: 0,
+        witnessFocusPos: null,
         disposed: false,
       });
     });
@@ -1125,179 +1491,212 @@ export class AssassinEngine {
 
   public startGame() {
     this.resetMission('playing');
-    this.sound.startAmbience();
-    void this.sound.prewarmVoices();
-    this.sound.speak('assassin_intro', { force: true });
+    try {
+      this.sound.startAmbience();
+      void this.sound.prewarmVoices();
+      this.sound.speak('assassin_intro', { force: true });
+    } catch {
+      // Do not allow audio errors to interrupt game start/restart
+    }
     this.requestPointerLock();
   }
 
   public resetMission(nextPhase: GamePhase = 'playing') {
-    this.phase = nextPhase;
-    this.playerPos.set(0, 0, 44);
-    this.playerVelY = 0;
-    this.playerYaw = Math.PI;
-    this.prevPlayerYaw = Math.PI;
-    this.camYaw = 0;
-    this.camPitch = 0.2;
-    this.camera.fov = 58;
-    this.camera.updateProjectionMatrix();
-    this.health = 100;
-    this.stamina = 100;
-    this.wantedLevel = 0;
-    this.equippedWeapon = 'blades';
-    this.weaponWheelOpen = false;
-    this.appearanceMenuOpen = false;
-    this.activeCinematic = 'none';
-    this.cinematicTimer = 0;
-    this.boutiqueGreetingDone = false;
-    this.boutiqueStylistGreeted = false;
-    this.wasInsideBoutique = false;
-    this.postersTriggered = false;
-    this.silenceNpc = null;
-    this.silenceDumpster = null;
-    this.silenceShotFired = false;
-    this.silenceDumped = false;
-    this.silenceLidClosed = false;
-    this.lockpickMinigameOpen = false;
-    this.lockpickTarget = null;
-    this.lockpickCar = null;
-    this.lockpickHouse = null;
-    this.smashCar = null;
-    this.smashWindowBroken = false;
-    this.smashPainCried = false;
-    this.hotelCheckinDone = false;
-    this.hotelGreetingSpoken = false;
-    this.hotelRoomMenuOpen = false;
-    this.chosenHotelRoom = null;
-    this.hotelHeistState = 'none';
-    this.elevatorMenuOpen = false;
-    this.elevatorRiding = false;
-    this.elevatorCurrentY = 0.14;
-    this.elevatorTargetY = 0.14;
-    this.elevatorDoorProgress = 1;
-    this.elevatorPhase = 'idle';
+    try {
+      this.phase = nextPhase;
+      this.keys.clear();
+      this.resetVirtualInputs();
+      this.isMouseDragging = false;
+      this.pointerLocked = false;
+      this.cameraPreset = 'combat';
+      this.snapshotTimer = 0;
 
-    this.currentMap = 'city';
-    this.hasPlaneTicketTo = null;
-    this.ticketKioskOpen = false;
-    this.policeMenuOpen = false;
-    this.supermarketOpen = false;
-    this.sound.setSupermarketMusic(false);
-    this.armor = 0;
-    this.bankDataHacked = false;
-    this.airportBriefcaseRecovered = false;
-    this.coastPackageRecovered = false;
-    this.skyRelayHacked = false;
-    this.fallPeakY = 0;
-    this.fallPlungeStreetY = 0;
-    this.fallPlungeImpactX = 0;
-    this.fallPlungeImpactZ = 0;
-    this.fallPlungeIsCityHighDrop = false;
-    this.fallGoreSpawned = false;
-    this.arrestedFighters = [];
-    this.companionsRoster = [];
-    this.inHoldingCell = false;
-    this.prisonNeeds = { hunger: 82, energy: 86, hygiene: 82, strength: 15 };
-    this.prisonEscapeProgress = 0;
-    this.planeIntegrity = 100;
-    this.marshalThreatSpoken = false;
-    this.oceanDumpNpc = null;
-    this.oceanDumpSplashed = false;
-    this.arrestedTransferDone = false;
-    this.planeExploded = false;
-    this.planeCameraFrozen = false;
+      this.playerPos.set(0, 0, 44);
+      this.playerVelY = 0;
+      this.playerYaw = Math.PI;
+      this.prevPlayerYaw = Math.PI;
+      this.camYaw = 0;
+      this.camPitch = 0.2;
+      this.camera.fov = 58;
+      this.camera.updateProjectionMatrix();
+      this.health = 100;
+      this.stamina = 100;
+      this.wantedLevel = 0;
+      this.equippedWeapon = 'blades';
+      this.weaponWheelOpen = false;
+      this.appearanceMenuOpen = false;
+      this.activeCinematic = 'none';
+      if (this.introBulletMesh) this.introBulletMesh.visible = false;
+      this.cinematicTimer = 0;
+      this.boutiqueGreetingDone = false;
+      this.boutiqueStylistGreeted = false;
+      this.wasInsideBoutique = false;
+      this.postersTriggered = false;
+      this.silenceNpc = null;
+      this.silenceDumpster = null;
+      this.silenceShotFired = false;
+      this.silenceDumped = false;
+      this.silenceLidClosed = false;
+      this.lockpickMinigameOpen = false;
+      this.lockpickTarget = null;
+      this.lockpickCar = null;
+      this.lockpickHouse = null;
+      this.smashCar = null;
+      this.smashWindowBroken = false;
+      this.smashPainCried = false;
+      this.carjackCar = null;
+      this.carjackNpc = null;
+      this.carjackPulledOut = false;
+      this.hotelCheckinDone = false;
+      this.hotelGreetingSpoken = false;
+      this.hotelRoomMenuOpen = false;
+      this.chosenHotelRoom = null;
+      this.hotelHeistState = 'none';
+      this.elevatorMenuOpen = false;
+      this.elevatorRiding = false;
+      this.elevatorCurrentY = 0.14;
+      this.elevatorTargetY = 0.14;
+      this.elevatorDoorProgress = 1;
+      this.elevatorPhase = 'idle';
 
-    this.cash = 250;
-    this.hasWine = false;
-    this.wineDelivered = false;
-    this.suitRewardClaimed = false;
-    this.wineCinematicServed = false;
-    this.wineDeliveryRewarded = false;
-    this.drunkTimer = 0;
-    this.inGameMinutes = 21 * 60 + 35;
-    this.phoneOpen = false;
-    this.watchedVideoIds.clear();
-    this.revealedHouses.clear();
-    this.robbedHouses.clear();
-    this.oakDriveRecovered = false;
-    this.peopleHelped = 0;
-    this.helpedNpcIds.clear();
-    this.poorCelebrateTimer.clear();
-    this.assassin.handWeapons.wineBottle.visible = false;
-    this.policeDispatch = {
-      active: false,
-      stage: 'idle',
-      timer: 0,
-      fighterIds: null,
-      officerIds: [],
-      cruiser: null,
-      fightSpot: new THREE.Vector3(),
-      sirenCooldown: 0,
-    };
-    this.currentOutfit = 'tactical';
-    this.wantedOutfitId = 'tactical';
-    applyAssassinOutfit(this.assassin, 'tactical');
-
-    this.conversationActive = false;
-    this.activeTalkNpcId = null;
-    this.activeVehicle = null;
-    this.isRagdoll = false;
-    this.ragdollProgress = 0;
-    this.deathReasonKey = null;
-
-    this.limbs = createDefaultLimbs();
-    this.isRegenerating = false;
-    this.activeRegenStage = 'none';
-    this.lastPlayedRegenStage = 'none';
-    this.attackAnim = 0;
-    this.attackCombo = 0;
-    this.attackCooldown = 0;
-    this.walkPhase = 0;
-    this.footstepAccum = 0;
-    this.crouchToggled = false;
-    this.elapsedSeconds = 0;
-    this.kunaiCooldown = 0;
-    this.weather = 'sunny';
-    this.weatherTimer = 0;
-    this.applyWeatherImmediate('sunny');
-
-    this.projectiles.forEach((p) => this.scene.remove(p.mesh));
-    this.projectiles = [];
-    this.debris.forEach((d) => this.scene.remove(d.mesh));
-    this.debris = [];
-
-    this.rebuildWorld('city');
-
-    this.assassin.root.visible = true;
-    this.assassin.root.position.copy(this.playerPos);
-    this.assassin.root.rotation.set(0, this.playerYaw, 0);
-    this.assassin.pelvis.position.y = 0.94;
-    this.assassin.pelvis.rotation.set(0, 0, 0);
-    this.assassin.torsoPivot.rotation.set(0, 0, 0);
-    this.assassin.headPivot.rotation.set(0, 0, 0);
-    setAssassinWeaponVisual(this.assassin, this.equippedWeapon);
-
-    LIMB_IDS.forEach((id) => {
-      if (id !== 'torso') {
-        const rigLimb = this.assassin.limbs[id];
-        rigLimb.pivot.rotation.set(0, 0, 0);
-        rigLimb.lowerPivot.rotation.set(0, 0, 0);
-        rigLimb.growthRoot.rotation.set(0, 0, 0);
-        rigLimb.growthRoot.scale.set(1, 1, 1);
+      this.currentMap = 'city';
+      this.hasPlaneTicketTo = null;
+      this.ticketKioskOpen = false;
+      this.policeMenuOpen = false;
+      this.supermarketOpen = false;
+      try {
+        this.sound.setSupermarketMusic(false);
+      } catch {
+        // ignore audio error
       }
-      applyAnatomicalState(this.assassin, id, this.limbs[id], 0);
-    });
-    for (const panel of this.assassin.clothPanels) {
-      panel.angleX = 0.14;
-      panel.velX = 0;
-      panel.angleZ = panel.side * 0.08;
-      panel.velZ = 0;
-      panel.pivot.rotation.set(-0.14, 0, panel.side * 0.08);
-    }
+      this.armor = 0;
+      this.bankDataHacked = false;
+      this.airportBriefcaseRecovered = false;
+      this.coastPackageRecovered = false;
+      this.skyRelayHacked = false;
+      this.fallPeakY = 0;
+      this.fallPlungeStreetY = 0;
+      this.fallPlungeImpactX = 0;
+      this.fallPlungeImpactZ = 0;
+      this.fallPlungeIsCityHighDrop = false;
+      this.fallGoreSpawned = false;
+      this.arrestedFighters = [];
+      this.companionsRoster = [];
+      this.inHoldingCell = false;
+      this.arrestedTargetWanted = 1;
+      this.prisonNeeds = { hunger: 82, energy: 86, hygiene: 82, strength: 15 };
+      this.prisonEscapeProgress = 0;
+      this.planeIntegrity = 100;
+      this.marshalThreatSpoken = false;
+      this.oceanDumpNpc = null;
+      this.oceanDumpSplashed = false;
+      this.arrestedTransferDone = false;
+      this.planeExploded = false;
+      this.planeCameraFrozen = false;
 
-    this.spawnNpcs();
-    this.updateCamera(1.0);
-    this.emitSnapshot();
+      this.cash = 250;
+      this.hasWine = false;
+      this.wineDelivered = false;
+      this.suitRewardClaimed = false;
+      this.wineCinematicServed = false;
+      this.wineDeliveryRewarded = false;
+      this.drunkTimer = 0;
+      this.inGameMinutes = 21 * 60 + 35;
+      this.phoneOpen = false;
+      this.watchedVideoIds.clear();
+      this.revealedHouses.clear();
+      this.robbedHouses.clear();
+      this.trashCollectedIds.clear();
+      this.oakDriveRecovered = false;
+      this.peopleHelped = 0;
+      this.helpedNpcIds.clear();
+      this.poorCelebrateTimer.clear();
+      this.consumableInventory = {
+        energy_drink: 0,
+        bento_meal: 0,
+        medkit: 0,
+        wine: 0,
+      };
+      this.equippedConsumable = null;
+      this.refreshHandVisual();
+      this.policeDispatch = {
+        active: false,
+        stage: 'idle',
+        timer: 0,
+        fighterIds: null,
+        officerIds: [],
+        cruiser: null,
+        fightSpot: new THREE.Vector3(),
+        sirenCooldown: 0,
+      };
+      this.currentOutfit = 'tactical';
+      this.prePrisonOutfit = 'tactical';
+      this.wantedOutfitId = 'tactical';
+      applyAssassinOutfit(this.assassin, 'tactical');
+
+      this.conversationActive = false;
+      this.activeTalkNpcId = null;
+      this.activeVehicle = null;
+      this.isRagdoll = false;
+      this.ragdollProgress = 0;
+      this.deathReasonKey = null;
+
+      this.limbs = createDefaultLimbs();
+      this.isRegenerating = false;
+      this.activeRegenStage = 'none';
+      this.lastPlayedRegenStage = 'none';
+      this.attackAnim = 0;
+      this.attackCombo = 0;
+      this.attackCooldown = 0;
+      this.playerFlinchTimer = 0;
+      this.walkPhase = 0;
+      this.footstepAccum = 0;
+      this.crouchToggled = false;
+      this.elapsedSeconds = 0;
+      this.kunaiCooldown = 0;
+      this.weather = 'sunny';
+      this.weatherTimer = 0;
+      this.applyWeatherImmediate('sunny');
+
+      this.clearParticlesAndDebris();
+      this.rebuildWorld('city');
+
+      this.assassin.root.visible = true;
+      this.assassin.root.scale.set(1, 1, 1);
+      this.assassin.root.position.copy(this.playerPos);
+      this.assassin.root.rotation.set(0, this.playerYaw, 0);
+      this.assassin.pelvis.position.set(0, 0.94, 0);
+      this.assassin.pelvis.rotation.set(0, 0, 0);
+      this.assassin.waistPivot.rotation.set(0, 0, 0);
+      this.assassin.torsoPivot.rotation.set(0, 0, 0);
+      this.assassin.chestPivot.rotation.set(0, 0, 0);
+      this.assassin.neckPivot.rotation.set(0, 0, 0);
+      this.assassin.headPivot.rotation.set(0, 0, 0);
+      setAssassinWeaponVisual(this.assassin, this.equippedWeapon);
+
+      LIMB_IDS.forEach((id) => {
+        if (id !== 'torso') {
+          const rigLimb = this.assassin.limbs[id];
+          rigLimb.pivot.rotation.set(0, 0, 0);
+          rigLimb.lowerPivot.rotation.set(0, 0, 0);
+          rigLimb.growthRoot.rotation.set(0, 0, 0);
+          rigLimb.growthRoot.scale.set(1, 1, 1);
+        }
+        applyAnatomicalState(this.assassin, id, this.limbs[id], 0);
+      });
+      for (const panel of this.assassin.clothPanels) {
+        panel.angleX = 0.14;
+        panel.velX = 0;
+        panel.angleZ = panel.side * 0.08;
+        panel.velZ = 0;
+        panel.pivot.rotation.set(-0.14, 0, panel.side * 0.08);
+      }
+
+      this.spawnNpcs();
+      this.updateCamera(1.0);
+    } finally {
+      this.emitSnapshot();
+    }
   }
 
   public requestPointerLock() {
@@ -1489,9 +1888,362 @@ export class AssassinEngine {
     return best;
   }
 
+  private refreshHandVisual() {
+    setAssassinWeaponVisual(
+      this.assassin,
+      this.equippedWeapon,
+      this.equippedConsumable,
+    );
+  }
+
+  public setPlayMode(mode: PlayMode, roomCode?: string) {
+    this.playMode = mode;
+    if (typeof roomCode === 'string') {
+      const clean = roomCode.trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '').slice(0, 16);
+      if (clean) this.mpRoomCode = clean;
+    }
+    if (mode === 'multi') {
+      this.connectMultiplayer();
+    } else {
+      this.disconnectMultiplayer();
+    }
+    this.emitSnapshot();
+  }
+
+  public setRealismMode(mode: RealismMode) {
+    this.realismMode = mode;
+    if (mode === 'classic') {
+      this.playerFlinchTimer = 0;
+      const a = this.assassin;
+      a.pelvis.position.x = 0;
+      a.pelvis.rotation.set(0, 0, 0);
+      a.waistPivot.rotation.set(0, 0, 0);
+      a.chestPivot.rotation.set(0, 0, 0);
+      a.neckPivot.rotation.set(0, 0, 0);
+      a.headPivot.rotation.set(0, 0, 0);
+      a.torsoPivot.rotation.y = 0;
+      for (const id of ['leftArm', 'rightArm', 'leftLeg', 'rightLeg'] as const) {
+        a.limbs[id].lowerPivot.rotation.set(0, 0, 0);
+        a.limbs[id].distalPivot.rotation.set(0, 0, 0);
+      }
+      for (const npc of this.npcs) {
+        npc.rig.bodyPivot.rotation.set(0, 0, 0);
+        npc.rig.bodyPivot.position.x = 0;
+        npc.rig.spinePivot.rotation.set(0, 0, 0);
+        npc.rig.neckPivot.rotation.set(0, 0, 0);
+        npc.rig.head.rotation.set(0, 0, 0);
+        npc.rig.leftKnee.rotation.set(0, 0, 0);
+        npc.rig.rightKnee.rotation.set(0, 0, 0);
+        npc.rig.leftWrist.rotation.set(0, 0, 0);
+        npc.rig.rightWrist.rotation.set(0, 0, 0);
+        npc.rig.leftAnkle.rotation.set(0, 0, 0);
+        npc.rig.rightAnkle.rotation.set(0, 0, 0);
+        npc.chatPartnerId = null;
+        npc.chatTimer = 0;
+        npc.dodgeTimer = 0;
+        npc.knockdownTimer = 0;
+        npc.hitFlinchTimer = 0;
+        if (npc.alertState === 'surrender') {
+          npc.alertState = 'patrol';
+          npc.surrenderTimer = 0;
+        }
+      }
+    }
+    this.emitSnapshot();
+  }
+
+  private connectMultiplayer() {
+    this.disconnectMultiplayer();
+    const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+    const url = `${proto}//${window.location.host}/ws`;
+    this.mpStatus = 'connecting';
+    this.mpConnectedPlayers = 1;
+    try {
+      const ws = new WebSocket(url);
+      this.ws = ws;
+      ws.onopen = () => {
+        if (this.ws !== ws) return;
+        this.mpStatus = 'connected';
+        ws.send(
+          JSON.stringify({
+            type: 'join',
+            room: this.mpRoomCode,
+            name: `Agent-${Math.floor(100 + Math.random() * 899)}`,
+            mapId: this.currentMap,
+            x: this.playerPos.x,
+            y: this.playerPos.y,
+            z: this.playerPos.z,
+            yaw: this.playerYaw,
+            outfit: this.currentOutfit,
+            weapon: this.equippedWeapon,
+            consumable: this.equippedConsumable,
+            inVehicle: Boolean(this.activeVehicle),
+            vehicleVariant: this.activeVehicle?.variant ?? null,
+          }),
+        );
+        this.emitSnapshot();
+      };
+      ws.onmessage = (ev) => {
+        try {
+          const msg = JSON.parse(String(ev.data)) as Record<string, unknown>;
+          if (msg.type === 'welcome') {
+            this.localClientId = String(msg.clientId ?? '');
+            this.mpConnectedPlayers = Number(msg.count ?? 1);
+            const list = (msg.players as RemotePlayerStatePayload[]) ?? [];
+            for (const p of list) {
+              if (p.id && p.id !== this.localClientId) {
+                this.upsertRemotePlayer(p);
+              }
+            }
+            const trashList = (msg.collectedTrash as string[]) ?? [];
+            for (const tid of trashList) {
+              this.trashCollectedIds.add(tid);
+              const ts = this.trashStops.find((s) => s.id === tid);
+              if (ts) {
+                ts.collected = true;
+                ts.group.visible = false;
+                ts.ringMesh.visible = false;
+              }
+            }
+            this.emitSnapshot();
+          } else if (msg.type === 'player:joined' || msg.type === 'player:state') {
+            const p = msg.player as RemotePlayerStatePayload | undefined;
+            if (p && p.id && p.id !== this.localClientId) {
+              this.upsertRemotePlayer(p);
+            }
+            if (typeof msg.count === 'number') {
+              this.mpConnectedPlayers = msg.count;
+            }
+            this.emitSnapshot();
+          } else if (msg.type === 'player:left') {
+            const id = String(msg.clientId ?? '');
+            this.removeRemotePlayer(id);
+            this.emitSnapshot();
+          } else if (msg.type === 'room:count') {
+            this.mpConnectedPlayers = Number(msg.count ?? 1);
+            this.emitSnapshot();
+          } else if (msg.type === 'trash:collected') {
+            const tid = String(msg.trashId ?? '');
+            if (tid) {
+              this.trashCollectedIds.add(tid);
+              const ts = this.trashStops.find((s) => s.id === tid);
+              if (ts) {
+                ts.collected = true;
+                ts.group.visible = false;
+                ts.ringMesh.visible = false;
+              }
+              this.emitSnapshot();
+            }
+          }
+        } catch {
+          // Ignore malformed WS message
+        }
+      };
+      ws.onclose = () => {
+        if (this.ws === ws) {
+          this.ws = null;
+          this.mpStatus = 'offline';
+          this.mpConnectedPlayers = 1;
+          this.clearAllRemotePlayers();
+          this.emitSnapshot();
+        }
+      };
+      ws.onerror = () => {
+        if (this.ws === ws) {
+          this.mpStatus = 'offline';
+          this.emitSnapshot();
+        }
+      };
+    } catch {
+      this.mpStatus = 'offline';
+      this.emitSnapshot();
+    }
+  }
+
+  private disconnectMultiplayer() {
+    if (this.ws) {
+      try {
+        this.ws.close();
+      } catch {
+        // ignore
+      }
+      this.ws = null;
+    }
+    this.localClientId = null;
+    this.mpStatus = 'offline';
+    this.mpConnectedPlayers = 1;
+    this.clearAllRemotePlayers();
+  }
+
+  private upsertRemotePlayer(p: RemotePlayerStatePayload) {
+    let rec = this.remotePlayers.get(p.id);
+    if (!rec) {
+      const rig = createAssassinRig(this.textures);
+      rig.root.position.set(p.x, p.y, p.z);
+      rig.root.rotation.y = p.yaw;
+      this.scene.add(rig.root);
+
+      const carGroup = new THREE.Group();
+      const carBodyMat = new THREE.MeshStandardMaterial({
+        color: p.vehicleVariant === 'garbage_truck' ? 0x15803d : 0x334155,
+        roughness: 0.45,
+        metalness: 0.55,
+      });
+      const chassisGeo = new THREE.BoxGeometry(2.05, 1.05, 4.4);
+      const chassis = new THREE.Mesh(chassisGeo, carBodyMat);
+      chassis.position.y = 0.72;
+      const cabGeo = new THREE.BoxGeometry(1.85, 0.75, 1.9);
+      const cabMat = new THREE.MeshStandardMaterial({
+        color: 0x0f172a,
+        roughness: 0.35,
+      });
+      const cab = new THREE.Mesh(cabGeo, cabMat);
+      cab.position.set(0, 1.48, 0.15);
+      carGroup.add(chassis, cab);
+      carGroup.visible = false;
+      this.scene.add(carGroup);
+
+      rec = {
+        id: p.id,
+        name: p.name,
+        rig,
+        carGroup,
+        carBodyMat,
+        carDisposables: [chassisGeo, carBodyMat, cabGeo, cabMat],
+        targetPos: new THREE.Vector3(p.x, p.y, p.z),
+        pos: new THREE.Vector3(p.x, p.y, p.z),
+        targetYaw: p.yaw,
+        yaw: p.yaw,
+        mapId: p.mapId,
+        outfit: (p.outfit as OutfitId) || 'tactical',
+        weapon: (p.weapon as WeaponId) || 'blades',
+        consumable: (p.consumable as ConsumableItemId | null) ?? null,
+        inVehicle: p.inVehicle,
+        vehicleVariant: p.vehicleVariant,
+        crouching: p.crouching,
+        moving: p.moving,
+        walkPhase: 0,
+      };
+      applyAssassinOutfit(rig, rec.outfit);
+      setAssassinWeaponVisual(rig, rec.weapon, rec.consumable);
+      this.remotePlayers.set(p.id, rec);
+    }
+
+    rec.targetPos.set(p.x, p.y, p.z);
+    rec.targetYaw = p.yaw;
+    rec.mapId = p.mapId;
+    rec.crouching = p.crouching;
+    rec.moving = p.moving;
+    rec.inVehicle = p.inVehicle;
+    rec.vehicleVariant = p.vehicleVariant;
+
+    const nextOutfit = (p.outfit as OutfitId) || 'tactical';
+    if (nextOutfit !== rec.outfit) {
+      rec.outfit = nextOutfit;
+      applyAssassinOutfit(rec.rig, nextOutfit);
+    }
+    const nextWeapon = (p.weapon as WeaponId) || 'blades';
+    const nextCons = (p.consumable as ConsumableItemId | null) ?? null;
+    if (nextWeapon !== rec.weapon || nextCons !== rec.consumable) {
+      rec.weapon = nextWeapon;
+      rec.consumable = nextCons;
+      setAssassinWeaponVisual(rec.rig, nextWeapon, nextCons);
+    }
+    rec.carBodyMat.color.setHex(
+      p.vehicleVariant === 'garbage_truck' ? 0x15803d : 0x334155,
+    );
+  }
+
+  private removeRemotePlayer(id: string) {
+    const rec = this.remotePlayers.get(id);
+    if (!rec) return;
+    this.scene.remove(rec.rig.root);
+    this.scene.remove(rec.carGroup);
+    rec.rig.disposables.forEach((d) => d.dispose());
+    rec.carDisposables.forEach((d) => d.dispose());
+    this.remotePlayers.delete(id);
+  }
+
+  private clearAllRemotePlayers() {
+    for (const id of Array.from(this.remotePlayers.keys())) {
+      this.removeRemotePlayer(id);
+    }
+  }
+
+  private updateRemotePlayers(dt: number) {
+    if (this.playMode === 'multi' && this.ws && this.mpStatus === 'connected' && this.phase === 'playing') {
+      this.mpSendAccum += dt;
+      if (this.mpSendAccum >= 0.066) {
+        this.mpSendAccum = 0;
+        const moving =
+          this.keys.has('KeyW') ||
+          this.keys.has('KeyA') ||
+          this.keys.has('KeyS') ||
+          this.keys.has('KeyD') ||
+          Math.abs(this.virtualMoveX) > 0.08 ||
+          Math.abs(this.virtualMoveZ) > 0.08;
+        this.ws.send(
+          JSON.stringify({
+            type: 'state',
+            mapId: this.currentMap,
+            x: this.playerPos.x,
+            y: this.playerPos.y,
+            z: this.playerPos.z,
+            yaw: this.activeVehicle ? this.activeVehicle.yaw : this.playerYaw,
+            outfit: this.currentOutfit,
+            weapon: this.equippedWeapon,
+            consumable: this.equippedConsumable,
+            inVehicle: Boolean(this.activeVehicle),
+            vehicleVariant: this.activeVehicle?.variant ?? null,
+            speed: this.activeVehicle ? this.activeVehicle.speed : 0,
+            crouching: this.crouchToggled,
+            moving,
+          }),
+        );
+      }
+    }
+
+    for (const rec of this.remotePlayers.values()) {
+      const sameMap = rec.mapId === this.currentMap;
+      if (!sameMap) {
+        rec.rig.root.visible = false;
+        rec.carGroup.visible = false;
+        continue;
+      }
+      rec.pos.lerp(rec.targetPos, Math.min(1, dt * 14));
+      rec.yaw = this.dampAngle(rec.yaw, rec.targetYaw, 14, dt);
+
+      if (rec.inVehicle) {
+        rec.rig.root.visible = false;
+        rec.carGroup.visible = true;
+        rec.carGroup.position.copy(rec.pos);
+        rec.carGroup.rotation.y = rec.yaw;
+      } else {
+        rec.carGroup.visible = false;
+        rec.rig.root.visible = true;
+        rec.rig.root.position.copy(rec.pos);
+        rec.rig.root.rotation.y = rec.yaw;
+        if (rec.moving) {
+          rec.walkPhase += dt * 9;
+          const s = Math.sin(rec.walkPhase) * 0.55;
+          rec.rig.limbs.leftLeg.pivot.rotation.x = s;
+          rec.rig.limbs.rightLeg.pivot.rotation.x = -s;
+          rec.rig.limbs.leftArm.pivot.rotation.x = -s * 0.7;
+          rec.rig.limbs.rightArm.pivot.rotation.x = s * 0.7;
+        } else {
+          rec.rig.limbs.leftLeg.pivot.rotation.x = 0;
+          rec.rig.limbs.rightLeg.pivot.rotation.x = 0;
+          rec.rig.limbs.leftArm.pivot.rotation.x = 0;
+          rec.rig.limbs.rightArm.pivot.rotation.x = rec.consumable ? -0.65 : 0;
+        }
+      }
+    }
+  }
+
   public setWeapon(weapon: WeaponId) {
     this.equippedWeapon = weapon;
-    setAssassinWeaponVisual(this.assassin, weapon);
+    this.equippedConsumable = null;
+    this.refreshHandVisual();
     if (this.weaponWheelOpen) {
       this.weaponWheelOpen = false;
       this.sound.playSlowMo(false);
@@ -1501,6 +2253,89 @@ export class AssassinEngine {
       return;
     }
     this.requestPointerLock();
+    this.emitSnapshot();
+  }
+
+  public equipConsumable(itemId: ConsumableItemId | null) {
+    if (this.phase !== 'playing' || this.isRagdoll) return;
+    if (!itemId || this.consumableInventory[itemId] <= 0) {
+      this.equippedConsumable = null;
+    } else {
+      this.equippedConsumable = itemId;
+    }
+    this.refreshHandVisual();
+    this.emitSnapshot();
+  }
+
+  public consumeEquippedItem() {
+    if (this.phase !== 'playing' || this.isRagdoll) return;
+    let target: ConsumableItemId | null =
+      this.equippedConsumable && this.consumableInventory[this.equippedConsumable] > 0
+        ? this.equippedConsumable
+        : null;
+    if (!target) {
+      const order: ConsumableItemId[] = ['wine', 'energy_drink', 'bento_meal', 'medkit'];
+      for (const id of order) {
+        if (this.consumableInventory[id] > 0) {
+          target = id;
+          break;
+        }
+      }
+    }
+    if (!target) {
+      if (this.hasWine) {
+        this.drinkWine();
+      }
+      return;
+    }
+
+    if (target === 'wine') {
+      this.consumableInventory.wine = Math.max(0, this.consumableInventory.wine - 1);
+      this.hasWine = this.consumableInventory.wine > 0;
+      if (this.consumableInventory.wine === 0 && this.equippedConsumable === 'wine') {
+        this.equippedConsumable = null;
+      }
+      this.health = Math.min(this.maxHealth, this.health + 45);
+      this.stamina = 100;
+      this.drunkTimer = 18;
+      this.sound.playWinePour();
+      this.sound.speak('assassin_drink_wine', { force: true });
+      this.spawnBurst(
+        this.playerPos.clone().add(new THREE.Vector3(0, 1.35, 0)),
+        0x991b1b,
+        18,
+        2.6,
+      );
+      this.refreshHandVisual();
+      this.emitSnapshot();
+      return;
+    }
+
+    this.consumableInventory[target] = Math.max(0, this.consumableInventory[target] - 1);
+    if (this.consumableInventory[target] === 0 && this.equippedConsumable === target) {
+      this.equippedConsumable = null;
+    }
+
+    if (target === 'energy_drink') {
+      this.stamina = 100;
+      this.health = Math.min(this.maxHealth, this.health + 18);
+      this.spawnBurst(this.playerPos.clone().add(new THREE.Vector3(0, 1.3, 0)), 0x0ea5e9, 14, 2.2);
+    } else if (target === 'bento_meal') {
+      this.health = Math.min(this.maxHealth, this.health + 48);
+      this.stamina = Math.min(100, this.stamina + 40);
+      this.spawnBurst(this.playerPos.clone().add(new THREE.Vector3(0, 1.3, 0)), 0xf59e0b, 16, 2.2);
+    } else if (target === 'medkit') {
+      this.health = this.maxHealth;
+      LIMB_IDS.forEach((id) => {
+        this.limbs[id] = { condition: 'intact', regenProgress: 0, stage: 'none' };
+        applyAnatomicalState(this.assassin, id, this.limbs[id], this.totalTime);
+      });
+      this.spawnBurst(this.playerPos.clone().add(new THREE.Vector3(0, 1.3, 0)), 0x10b981, 18, 2.4);
+    }
+
+    this.sound.playConsumeItem();
+    this.sound.speak('consume_item', { force: true });
+    this.refreshHandVisual();
     this.emitSnapshot();
   }
 
@@ -1524,14 +2359,15 @@ export class AssassinEngine {
       this.hotelRoomMenuOpen = false;
       this.elevatorMenuOpen = false;
       this.equippedWeapon = 'phone';
-      setAssassinWeaponVisual(this.assassin, 'phone');
+      this.equippedConsumable = null;
+      this.refreshHandVisual();
       if (document.pointerLockElement) {
         document.exitPointerLock?.();
       }
     } else {
       if (this.equippedWeapon === 'phone') {
         this.equippedWeapon = 'unarmed';
-        setAssassinWeaponVisual(this.assassin, 'unarmed');
+        this.refreshHandVisual();
       }
       this.requestPointerLock();
     }
@@ -1548,6 +2384,11 @@ export class AssassinEngine {
   }
 
   public drinkWine() {
+    if (this.consumableInventory.wine > 0) {
+      this.equippedConsumable = 'wine';
+      this.consumeEquippedItem();
+      return;
+    }
     if (!this.hasWine || this.phase !== 'playing' || this.isRagdoll) return;
     this.hasWine = false;
     this.health = Math.min(this.maxHealth, this.health + 45);
@@ -1561,6 +2402,7 @@ export class AssassinEngine {
       18,
       2.6,
     );
+    this.refreshHandVisual();
     this.emitSnapshot();
   }
 
@@ -1635,24 +2477,17 @@ export class AssassinEngine {
     if (!item || this.cash < item.price) return;
     this.cash -= item.price;
 
-    if (itemId === 'energy_drink') {
-      this.stamina = 100;
-      this.health = Math.min(this.maxHealth, this.health + 15);
-    } else if (itemId === 'bento_meal') {
-      this.health = Math.min(this.maxHealth, this.health + 45);
-      this.stamina = Math.min(100, this.stamina + 35);
-    } else if (itemId === 'medkit') {
-      this.health = this.maxHealth;
-      LIMB_IDS.forEach((id) => {
-        this.limbs[id] = { condition: 'intact', regenProgress: 0, stage: 'none' };
-        applyAnatomicalState(this.assassin, id, this.limbs[id], this.totalTime);
-      });
+    if (itemId === 'energy_drink' || itemId === 'bento_meal' || itemId === 'medkit') {
+      this.consumableInventory[itemId] += 1;
+      this.equippedConsumable = itemId;
+      this.refreshHandVisual();
     } else if (itemId === 'kevlar_vest') {
       this.armor = 100;
     } else if (itemId === 'ammo_lockpick') {
       this.kunaiCooldown = 0;
       this.equippedWeapon = 'lockpick';
-      setAssassinWeaponVisual(this.assassin, 'lockpick');
+      this.equippedConsumable = null;
+      this.refreshHandVisual();
     }
 
     this.sound.playCashRegister();
@@ -2305,6 +3140,10 @@ export class AssassinEngine {
     dom.addEventListener('mousedown', this.handleMouseDown);
     window.addEventListener('mousemove', this.handleMouseMove);
     window.addEventListener('mouseup', this.handleMouseUp);
+    dom.addEventListener('touchstart', this.handleTouchStart, { passive: false });
+    dom.addEventListener('touchmove', this.handleTouchMove, { passive: false });
+    dom.addEventListener('touchend', this.handleTouchEnd);
+    dom.addEventListener('touchcancel', this.handleTouchEnd);
     dom.addEventListener('contextmenu', this.handleContextMenu);
     dom.addEventListener('webglcontextlost', this.handleWebglLost);
   }
@@ -2402,6 +3241,178 @@ export class AssassinEngine {
   private handleMouseUp = () => {
     this.isMouseDragging = false;
   };
+
+  private isTouchBlocked(): boolean {
+    return (
+      this.phase !== 'playing' ||
+      this.isRagdoll ||
+      this.weaponWheelOpen ||
+      this.appearanceMenuOpen ||
+      this.lockpickMinigameOpen ||
+      this.hotelRoomMenuOpen ||
+      this.elevatorMenuOpen ||
+      this.ticketKioskOpen ||
+      this.policeMenuOpen ||
+      this.phoneOpen ||
+      this.supermarketOpen ||
+      this.activeCinematic !== 'none' ||
+      this.conversationActive
+    );
+  }
+
+  private handleTouchStart = (e: TouchEvent) => {
+    if (this.isTouchBlocked()) return;
+    e.preventDefault();
+    this.sound.startAmbience();
+    if (this.activeLookTouchId === null && e.changedTouches.length > 0) {
+      const touch = e.changedTouches[0];
+      this.activeLookTouchId = touch.identifier;
+      this.lastLookTouchX = touch.clientX;
+      this.lastLookTouchY = touch.clientY;
+      this.isTouchLooking = true;
+    }
+  };
+
+  private handleTouchMove = (e: TouchEvent) => {
+    if (this.activeLookTouchId === null || this.isTouchBlocked()) return;
+    for (let i = 0; i < e.changedTouches.length; i++) {
+      const touch = e.changedTouches[i];
+      if (touch.identifier === this.activeLookTouchId) {
+        e.preventDefault();
+        const dx = touch.clientX - this.lastLookTouchX;
+        const dy = touch.clientY - this.lastLookTouchY;
+        this.lastLookTouchX = touch.clientX;
+        this.lastLookTouchY = touch.clientY;
+        this.camYaw -= dx * 0.0062;
+        this.camPitch = THREE.MathUtils.clamp(
+          this.camPitch + dy * 0.0052,
+          -0.38,
+          0.72,
+        );
+        break;
+      }
+    }
+  };
+
+  private handleTouchEnd = (e: TouchEvent) => {
+    if (this.activeLookTouchId === null) return;
+    for (let i = 0; i < e.changedTouches.length; i++) {
+      if (e.changedTouches[i].identifier === this.activeLookTouchId) {
+        this.activeLookTouchId = null;
+        this.isTouchLooking = false;
+        break;
+      }
+    }
+  };
+
+  private resetVirtualInputs() {
+    this.virtualMoveX = 0;
+    this.virtualMoveZ = 0;
+    this.virtualSprint = false;
+    this.virtualThrottle = 0;
+    this.virtualSteer = 0;
+    this.virtualHandbrake = false;
+    this.activeLookTouchId = null;
+    this.isTouchLooking = false;
+  }
+
+  public setVirtualMovement(x: number, z: number) {
+    this.virtualMoveX = THREE.MathUtils.clamp(x, -1, 1);
+    this.virtualMoveZ = THREE.MathUtils.clamp(z, -1, 1);
+  }
+
+  public setVirtualSprint(active: boolean) {
+    this.virtualSprint = active;
+  }
+
+  public setVirtualDriving(throttle: number, steer: number, handbrake: boolean) {
+    this.virtualThrottle = THREE.MathUtils.clamp(throttle, -1, 1);
+    this.virtualSteer = THREE.MathUtils.clamp(steer, -1, 1);
+    this.virtualHandbrake = handbrake;
+  }
+
+  public triggerMobileAttack() {
+    if (this.isTouchBlocked()) return;
+    this.sound.startAmbience();
+    if (this.activeVehicle) return;
+    if (this.equippedWeapon === 'kunai' && !this.equippedConsumable) {
+      this.throwKunai();
+      return;
+    }
+    this.performPrimaryAttack();
+  }
+
+  public triggerMobileKunai() {
+    if (this.isTouchBlocked() || this.activeVehicle) return;
+    this.sound.startAmbience();
+    this.throwKunai();
+  }
+
+  public triggerMobileInteract() {
+    if (this.isTouchBlocked()) return;
+    this.sound.startAmbience();
+    if (
+      !this.activeVehicle &&
+      this.getCurrentZoneName() === 'Atelier Vex Boutique (Interior)' &&
+      !this.getNearestVehicle(4.0)
+    ) {
+      this.toggleAppearanceMenu(true);
+      return;
+    }
+    this.handleInteractKey();
+  }
+
+  public triggerMobileJump() {
+    if (this.isTouchBlocked() || this.activeVehicle) return;
+    this.sound.startAmbience();
+    const floorY = this.getGroundHeightAt(
+      this.playerPos.x,
+      this.playerPos.z,
+      this.playerPos.y,
+    );
+    if (this.playerPos.y <= floorY + 0.08) {
+      const legBroken =
+        this.limbs.leftLeg.condition !== 'intact' ||
+        this.limbs.rightLeg.condition !== 'intact';
+      this.playerVelY = legBroken ? 4.4 : 6.6;
+    }
+  }
+
+  public triggerMobileCrouch() {
+    if (this.isTouchBlocked() || this.activeVehicle) return;
+    this.crouchToggled = !this.crouchToggled;
+    this.emitSnapshot();
+  }
+
+  public triggerMobileTalk() {
+    if (this.isTouchBlocked() || this.activeVehicle) return;
+    this.sound.startAmbience();
+    const talk = this.getTalkCandidate();
+    if (talk) {
+      this.setConversationActive(true, talk.id);
+      this.onRequestTalk?.(talk);
+    }
+  }
+
+  public triggerMobileSecondaryVehicle() {
+    if (this.isTouchBlocked() || !this.activeVehicle) return;
+    if (this.activeVehicle.variant === 'garbage_truck') {
+      const nearTrash = this.trashStops.find(
+        (ts) =>
+          !ts.collected && ts.pos.distanceTo(this.activeVehicle!.position) < 5.5,
+      );
+      if (nearTrash) {
+        this.collectTrashStop(nearTrash);
+      }
+    }
+  }
+
+  public triggerMobileWeaponWheel() {
+    if (this.phase !== 'playing' || this.isRagdoll || this.activeCinematic !== 'none') {
+      return;
+    }
+    this.toggleWeaponWheel();
+  }
 
   private handleKeyDown = (e: KeyboardEvent) => {
     if (this.conversationActive) {
@@ -2508,8 +3519,22 @@ export class AssassinEngine {
       return;
     }
 
-    if (e.code === 'KeyU' && this.hasWine) {
-      this.drinkWine();
+    if (e.code === 'KeyU') {
+      this.consumeEquippedItem();
+      return;
+    }
+
+    if (e.code === 'Digit8') {
+      if (this.consumableInventory.energy_drink > 0) this.equipConsumable('energy_drink');
+      return;
+    }
+    if (e.code === 'Digit9') {
+      if (this.consumableInventory.bento_meal > 0) this.equipConsumable('bento_meal');
+      return;
+    }
+    if (e.code === 'Digit0') {
+      if (this.consumableInventory.medkit > 0) this.equipConsumable('medkit');
+      else if (this.consumableInventory.wine > 0) this.equipConsumable('wine');
       return;
     }
 
@@ -2553,7 +3578,17 @@ export class AssassinEngine {
       return;
     }
 
-    if (this.activeVehicle) return;
+    if (this.activeVehicle) {
+      if (e.code === 'KeyF' && this.activeVehicle.variant === 'garbage_truck') {
+        const nearTrash = this.trashStops.find(
+          (ts) => !ts.collected && ts.pos.distanceTo(this.activeVehicle!.position) < 5.5,
+        );
+        if (nearTrash) {
+          this.collectTrashStop(nearTrash);
+        }
+      }
+      return;
+    }
 
     const floorY = this.getGroundHeightAt(this.playerPos.x, this.playerPos.z, this.playerPos.y);
     if (e.code === 'KeyC' || e.code === 'ControlLeft') {
@@ -2642,8 +3677,47 @@ export class AssassinEngine {
     return null;
   }
 
+  private collectTrashStop(stop: TrashStopSpec) {
+    if (stop.collected) return;
+    stop.collected = true;
+    stop.group.visible = false;
+    stop.ringMesh.visible = false;
+    this.trashCollectedIds.add(stop.id);
+    const total = this.trashStops.length || 5;
+    const count = this.trashCollectedIds.size;
+    const bonus = count >= total ? 300 : 0;
+    this.cash += 90 + bonus;
+    this.sound.playTrashCompactor();
+    this.sound.speak(count >= total ? 'trash_complete' : 'trash_pickup', {
+      force: true,
+    });
+    this.spawnBurst(
+      stop.pos.clone().add(new THREE.Vector3(0, 0.85, 0)),
+      0x22c55e,
+      20,
+      3.0,
+    );
+    if (this.ws && this.mpStatus === 'connected') {
+      try {
+        this.ws.send(JSON.stringify({ type: 'trash:collect', trashId: stop.id }));
+      } catch {
+        // ignore
+      }
+    }
+    this.emitSnapshot();
+  }
+
   private handleInteractKey() {
     if (this.activeVehicle) {
+      if (this.activeVehicle.variant === 'garbage_truck') {
+        const nearTrash = this.trashStops.find(
+          (ts) => !ts.collected && ts.pos.distanceTo(this.activeVehicle!.position) < 5.5,
+        );
+        if (nearTrash) {
+          this.collectTrashStop(nearTrash);
+          return;
+        }
+      }
       this.toggleVehicleEntry();
       return;
     }
@@ -3033,6 +4107,15 @@ export class AssassinEngine {
       return;
     }
 
+    // Trash Collection Side Mission Stops (On foot)
+    const nearTrashFoot = this.trashStops.find(
+      (ts) => !ts.collected && this.playerPos.distanceTo(ts.pos) < 3.2,
+    );
+    if (nearTrashFoot) {
+      this.collectTrashStop(nearTrashFoot);
+      return;
+    }
+
     this.toggleVehicleEntry();
   }
 
@@ -3126,9 +4209,16 @@ export class AssassinEngine {
 
     const near = this.getNearestVehicle(4.0);
     if (!near) return;
+    const hadNpcDriver = near.isNpcTraffic || near.driverModel.visible;
     near.speed = 0;
     near.isNpcTraffic = false;
     near.driverModel.visible = false;
+
+    if (this.realismMode === 'new' && hadNpcDriver) {
+      near.locked = false;
+      this.startCarjackCinematic(near);
+      return;
+    }
 
     if (near.locked) {
       if (this.equippedWeapon === 'lockpick') {
@@ -3149,6 +4239,266 @@ export class AssassinEngine {
     }
 
     this.enterVehicle(near);
+  }
+
+  private dropNpcHeldProps(npc: NpcEntity) {
+    const dropOrigin = new THREE.Vector3(
+      npc.position.x + Math.sin(npc.yaw) * 0.35,
+      npc.position.y + 1.02,
+      npc.position.z + Math.cos(npc.yaw) * 0.35,
+    );
+    let droppedAny = false;
+
+    const spawnDroppedProp = (
+      geo: THREE.BufferGeometry,
+      color: number,
+      offsetSide: number,
+    ) => {
+      const mat = new THREE.MeshStandardMaterial({ color, roughness: 0.55 });
+      const mesh = new THREE.Mesh(geo, mat);
+      mesh.position.set(
+        dropOrigin.x + Math.cos(npc.yaw) * offsetSide * 0.22,
+        dropOrigin.y,
+        dropOrigin.z - Math.sin(npc.yaw) * offsetSide * 0.22,
+      );
+      mesh.castShadow = true;
+      this.scene.add(mesh);
+      this.debris.push({
+        mesh,
+        velocity: new THREE.Vector3(
+          (Math.random() - 0.5) * 1.4,
+          1.2 + Math.random() * 0.8,
+          (Math.random() - 0.5) * 1.4,
+        ),
+        angVel: new THREE.Vector3(
+          (Math.random() - 0.5) * 8,
+          (Math.random() - 0.5) * 8,
+          (Math.random() - 0.5) * 8,
+        ),
+        life: 6.5,
+      });
+      droppedAny = true;
+    };
+
+    if (npc.rig.phoneMesh.visible) {
+      npc.rig.phoneMesh.visible = false;
+      npc.callTimer = 0;
+      spawnDroppedProp(new THREE.BoxGeometry(0.08, 0.14, 0.02), 0x1e293b, 1);
+    }
+    if (npc.rig.posterMesh.visible) {
+      npc.rig.posterMesh.visible = false;
+      npc.targetPosterId = null;
+      spawnDroppedProp(new THREE.BoxGeometry(0.36, 0.015, 0.48), 0xf8fafc, -1);
+    }
+    if (npc.rig.heldBag && npc.rig.heldBag.visible) {
+      npc.rig.heldBag.visible = false;
+      const bagGeo = new THREE.DodecahedronGeometry(0.2, 0);
+      bagGeo.scale(0.85, 1.25, 0.85);
+      spawnDroppedProp(bagGeo, 0x111827, -1);
+    }
+    if (
+      npc.rig.weaponGroup.visible &&
+      (npc.role === 'clerk' || npc.role === 'civilian' || npc.role === 'inmate')
+    ) {
+      npc.rig.weaponGroup.visible = false;
+      spawnDroppedProp(new THREE.BoxGeometry(0.06, 0.09, 0.34), 0x18181b, -1);
+    }
+
+    if (droppedAny) {
+      this.sound.playPropDrop();
+      this.spawnBurst(dropOrigin, 0x94a3b8, 10, 2.2);
+    }
+  }
+
+  private startCarjackCinematic(car: DriveableVehicleSpec) {
+    this.activeCinematic = 'carjack_pull_out';
+    this.cinematicTimer = 0;
+    this.carjackCar = car;
+    this.carjackStartPos.copy(this.playerPos);
+    this.carjackPulledOut = false;
+    this.keys.clear();
+    this.weaponWheelOpen = false;
+    this.appearanceMenuOpen = false;
+
+    const sideX = Math.cos(car.yaw);
+    const sideZ = -Math.sin(car.yaw);
+    const seatDoorPos = new THREE.Vector3(
+      car.position.x + sideX * 0.78,
+      this.getGroundHeightAt(car.position.x + sideX * 0.78, car.position.z + sideZ * 0.78),
+      car.position.z + sideZ * 0.78,
+    );
+    const driver = this.spawnDynamicStreetNpc(
+      `carjack_driver_${Math.floor(performance.now())}`,
+      'Motorist',
+      'civilian',
+      seatDoorPos,
+      car.yaw + Math.PI / 2,
+    );
+    this.carjackNpc = driver;
+
+    if (document.pointerLockElement) {
+      document.exitPointerLock?.();
+    }
+    this.sound.playCarDoor();
+    this.sound.speak('carjack_yank', { force: true });
+    this.emitSnapshot();
+  }
+
+  private updateCarjackCinematic(rawDt: number) {
+    this.cinematicTimer += rawDt;
+    const t = this.cinematicTimer;
+    const car = this.carjackCar;
+    const driver = this.carjackNpc;
+    if (!car) {
+      this.activeCinematic = 'none';
+      return;
+    }
+
+    const sideX = Math.cos(car.yaw);
+    const sideZ = -Math.sin(car.yaw);
+    const groundY = this.getGroundHeightAt(car.position.x + sideX * 1.4, car.position.z + sideZ * 1.4);
+
+    if (t < 0.52) {
+      const p = t / 0.52;
+      const approachX = THREE.MathUtils.lerp(this.carjackStartPos.x, car.position.x + sideX * 1.36, p);
+      const approachZ = THREE.MathUtils.lerp(this.carjackStartPos.z, car.position.z + sideZ * 1.36, p);
+      this.playerPos.set(approachX, groundY, approachZ);
+      this.playerYaw = this.dampAngle(this.playerYaw, car.yaw - Math.PI / 2, 14, rawDt);
+      this.assassin.root.position.copy(this.playerPos);
+      this.assassin.root.rotation.y = this.playerYaw;
+      this.assassin.pelvis.position.y = THREE.MathUtils.lerp(0.94, 0.88, p);
+      this.assassin.waistPivot.rotation.y = 0.24 * p;
+      this.assassin.torsoPivot.rotation.x = 0.28 * p;
+      this.assassin.limbs.leftArm.pivot.rotation.x = -1.38 * p;
+      this.assassin.limbs.rightArm.pivot.rotation.x = -1.48 * p;
+      this.assassin.limbs.leftArm.lowerPivot.rotation.x = -0.68 * p;
+      this.assassin.limbs.rightArm.lowerPivot.rotation.x = -0.76 * p;
+      this.assassin.limbs.leftLeg.pivot.rotation.x = -0.24 * p;
+      this.assassin.limbs.rightLeg.pivot.rotation.x = 0.22 * p;
+      this.assassin.limbs.leftLeg.lowerPivot.rotation.x = 0.44 * p;
+      this.assassin.limbs.rightLeg.lowerPivot.rotation.x = 0.52 * p;
+
+      if (driver && t >= 0.28 && driver.speechCooldown > 0) {
+        driver.speechCooldown = -1;
+        this.speakNpc(driver, 'carjack_driver');
+      }
+      if (driver) {
+        driver.rig.neckPivot.rotation.y = 0.72 * p;
+        driver.rig.leftArm.rotation.x = -0.95 * p;
+        driver.rig.leftForearm.rotation.x = -0.85 * p;
+      }
+    } else if (t < 1.45) {
+      const p = (t - 0.52) / 0.93;
+      if (!this.carjackPulledOut) {
+        this.carjackPulledOut = true;
+        this.sound.playCarjackScuffle();
+        this.spawnBurst(
+          new THREE.Vector3(car.position.x + sideX * 1.1, groundY + 1.0, car.position.z + sideZ * 1.1),
+          0xe2e8f0,
+          12,
+          2.6,
+        );
+      }
+
+      // Assassin plants wide feet, coils waist & yanks driver sprawled onto asphalt
+      this.playerPos.set(
+        car.position.x + sideX * (1.36 + p * 0.46),
+        groundY,
+        car.position.z + sideZ * (1.36 + p * 0.46),
+      );
+      this.assassin.root.position.copy(this.playerPos);
+      this.assassin.pelvis.position.y = 0.87;
+      this.assassin.waistPivot.rotation.y = THREE.MathUtils.lerp(0.24, -0.45, p);
+      this.assassin.torsoPivot.rotation.x = THREE.MathUtils.lerp(0.28, -0.18, p);
+      this.assassin.limbs.leftArm.pivot.rotation.x = THREE.MathUtils.lerp(-1.38, -0.52, p);
+      this.assassin.limbs.rightArm.pivot.rotation.x = THREE.MathUtils.lerp(-1.48, -0.42, p);
+      this.assassin.limbs.leftArm.lowerPivot.rotation.x = -0.92;
+      this.assassin.limbs.rightArm.lowerPivot.rotation.x = -0.96;
+      this.assassin.limbs.leftLeg.pivot.rotation.x = 0.25;
+      this.assassin.limbs.rightLeg.pivot.rotation.x = -0.22;
+      this.assassin.limbs.leftLeg.lowerPivot.rotation.x = 0.48;
+      this.assassin.limbs.rightLeg.lowerPivot.rotation.x = 0.36;
+
+      if (driver) {
+        const pullDist = THREE.MathUtils.lerp(0.78, 2.75, Math.min(1, p * 1.12));
+        const arcY = p < 0.62 ? Math.sin((p / 0.62) * Math.PI) * 0.24 : 0;
+        const fallT = THREE.MathUtils.clamp((p - 0.35) / 0.55, 0, 1);
+        driver.position.set(
+          car.position.x + sideX * pullDist - Math.sin(car.yaw) * p * 0.8,
+          groundY + arcY,
+          car.position.z + sideZ * pullDist - Math.cos(car.yaw) * p * 0.8,
+        );
+        driver.yaw = this.dampAngle(driver.yaw, car.yaw + Math.PI * 0.42, 8, rawDt);
+        driver.rig.root.position.copy(driver.position);
+        driver.rig.root.rotation.y = driver.yaw;
+        driver.rig.bodyPivot.position.y = THREE.MathUtils.lerp(0.94, 0.24, fallT);
+        driver.rig.bodyPivot.rotation.x = THREE.MathUtils.lerp(0, 1.38, fallT);
+        driver.rig.bodyPivot.rotation.z = THREE.MathUtils.lerp(0, 0.36, fallT);
+        driver.rig.spinePivot.rotation.y = -0.25 * fallT;
+        driver.rig.leftArm.rotation.set(-1.75 + Math.sin(t * 14) * 0.28, 0, 0.68 * fallT);
+        driver.rig.rightArm.rotation.set(-1.35 - Math.sin(t * 14) * 0.28, 0, -0.75 * fallT);
+        driver.rig.leftForearm.rotation.x = -0.82;
+        driver.rig.rightForearm.rotation.x = -0.95;
+        driver.rig.leftKnee.rotation.x = 0.62 * fallT;
+        driver.rig.rightKnee.rotation.x = 0.94 * fallT;
+      }
+    } else {
+      const p = Math.min(1, (t - 1.45) / 0.6);
+      const enterX = THREE.MathUtils.lerp(car.position.x + sideX * 1.82, car.position.x + sideX * 0.62, p);
+      const enterZ = THREE.MathUtils.lerp(car.position.z + sideZ * 1.82, car.position.z + sideZ * 0.62, p);
+      this.playerPos.set(enterX, groundY, enterZ);
+      this.assassin.root.position.copy(this.playerPos);
+      this.assassin.pelvis.position.y = 0.9;
+      this.assassin.waistPivot.rotation.y = THREE.MathUtils.lerp(-0.45, 0.12, p);
+      this.assassin.torsoPivot.rotation.x = THREE.MathUtils.lerp(0.14, 0.34, p);
+      this.assassin.limbs.leftArm.pivot.rotation.x = -0.45;
+      this.assassin.limbs.rightArm.pivot.rotation.x = -0.45;
+      this.assassin.limbs.leftArm.lowerPivot.rotation.x = -0.5;
+      this.assassin.limbs.rightArm.lowerPivot.rotation.x = -0.5;
+      this.assassin.limbs.leftLeg.lowerPivot.rotation.x = 0.3;
+      this.assassin.limbs.rightLeg.lowerPivot.rotation.x = 0.65;
+
+      if (driver) {
+        // Thrown driver begins push-up recovery right on the asphalt
+        driver.knockdownTimer = 1.65;
+        driver.alertState = 'fleeing';
+        driver.alertTimer = 14;
+      }
+    }
+
+    const camSideX = sideX * 4.4 - Math.sin(car.yaw) * 2.4;
+    const camSideZ = sideZ * 4.4 - Math.cos(car.yaw) * 2.4;
+    this.camera.fov = 52;
+    this.camera.updateProjectionMatrix();
+    this.camera.position.set(
+      car.position.x + camSideX,
+      groundY + 2.05,
+      car.position.z + camSideZ,
+    );
+    this.camera.lookAt(car.position.x + sideX * 1.2, groundY + 1.05, car.position.z + sideZ * 1.2);
+
+    if (t >= 2.05) {
+      this.activeCinematic = 'none';
+      this.carjackCar = null;
+      this.carjackNpc = null;
+      this.assassin.pelvis.position.set(0, 0.94, 0);
+      this.assassin.pelvis.rotation.set(0, 0, 0);
+      this.assassin.waistPivot.rotation.set(0, 0, 0);
+      this.assassin.torsoPivot.rotation.set(0, 0, 0);
+      this.assassin.chestPivot.rotation.set(0, 0, 0);
+      this.assassin.limbs.leftArm.pivot.rotation.set(0, 0, 0);
+      this.assassin.limbs.rightArm.pivot.rotation.set(0, 0, 0);
+      this.assassin.limbs.leftArm.lowerPivot.rotation.set(0, 0, 0);
+      this.assassin.limbs.rightArm.lowerPivot.rotation.set(0, 0, 0);
+      this.assassin.limbs.leftLeg.pivot.rotation.set(0, 0, 0);
+      this.assassin.limbs.rightLeg.pivot.rotation.set(0, 0, 0);
+      this.assassin.limbs.leftLeg.lowerPivot.rotation.set(0, 0, 0);
+      this.assassin.limbs.rightLeg.lowerPivot.rotation.set(0, 0, 0);
+      this.camera.fov = 58;
+      this.camera.updateProjectionMatrix();
+      this.enterVehicle(car);
+      this.requestPointerLock();
+    }
   }
 
   private getTalkCandidate(): TalkTargetInfo | null {
@@ -3335,6 +4685,11 @@ export class AssassinEngine {
   private performPrimaryAttack() {
     if (this.attackCooldown > 0 || this.activeCinematic !== 'none') return;
 
+    if (this.equippedConsumable) {
+      this.consumeEquippedItem();
+      return;
+    }
+
     const silenceTarget = this.getSilenceWitnessCandidate();
     if (silenceTarget) {
       this.startSilenceCinematic(silenceTarget);
@@ -3418,6 +4773,27 @@ export class AssassinEngine {
         _v1.lengthSq() > 0.001
           ? _v1.clone().normalize()
           : new THREE.Vector3(Math.sin(this.playerYaw), 0, Math.cos(this.playerYaw));
+      if (this.realismMode === 'new' && this.equippedWeapon === 'blades') {
+        const stealthDist = Math.max(0.5, _v1.length());
+        const aimedZone = this.determineMeleeHitZone(stealthTarget, stealthDist);
+        const zone: NpcHitZone =
+          aimedZone === 'leftArm' ||
+          aimedZone === 'rightArm' ||
+          aimedZone === 'leftLeg' ||
+          aimedZone === 'rightLeg'
+            ? aimedZone
+            : 'neck';
+        const stealthDmg =
+          zone === 'neck' ? 42 : zone === 'leftArm' || zone === 'rightArm' ? 30 : 34;
+        this.damageNpc(stealthTarget, stealthDmg, true, hitDir, 'blade', zone);
+        this.sound.playStealthKill();
+        if (stealthDist > 0.8) {
+          _v1.normalize().multiplyScalar(0.5);
+          this.playerPos.add(_v1);
+        }
+        this.health = Math.min(this.maxHealth, this.health + 12);
+        return;
+      }
       this.eliminateNpc(stealthTarget, true, hitDir);
       this.sound.playStealthKill();
       if (_v1.length() > 0.8) {
@@ -3460,6 +4836,9 @@ export class AssassinEngine {
       }
     }
 
+    const hitKind: 'blade' | 'blunt' =
+      this.equippedWeapon === 'blades' ? 'blade' : 'blunt';
+
     for (const npc of this.npcs) {
       if (npc.alertState === 'eliminated') continue;
       _v2.subVectors(npc.position, this.playerPos);
@@ -3469,7 +4848,24 @@ export class AssassinEngine {
       if (dist <= 2.75 && dy < 1.8) {
         _v2.normalize();
         if (forwardDir.dot(_v2) > 0.15 || dist < 1.35) {
-          this.damageNpc(npc, dmg, true, _v2.clone());
+          if (this.realismMode === 'new' && hitKind === 'blade') {
+            const zone = this.determineMeleeHitZone(npc, dist);
+            const zoneDmg =
+              npc.isThroatCollapsed
+                ? 95
+                : zone === 'head'
+                  ? Math.round(dmg * 1.75)
+                  : zone === 'neck'
+                    ? 40
+                    : zone === 'leftArm' || zone === 'rightArm'
+                      ? 28
+                      : zone === 'leftLeg' || zone === 'rightLeg'
+                        ? 30
+                        : 38;
+            this.damageNpc(npc, zoneDmg, false, _v2.clone(), 'blade', zone);
+          } else {
+            this.damageNpc(npc, dmg, true, _v2.clone(), hitKind, 'torso');
+          }
         }
       }
     }
@@ -3571,6 +4967,7 @@ export class AssassinEngine {
       velocity: dir.multiplyScalar(42),
       fromPlayer: true,
       isSilent: true,
+      isBlade: true,
       damage: 64,
       life: 2.2,
     });
@@ -3620,12 +5017,28 @@ export class AssassinEngine {
    */
   private onKillWitnessed(witnesses: NpcEntity[], killPos: THREE.Vector3) {
     this.wantedLevel = Math.min(3, this.wantedLevel + 1);
+    const isNewMode = this.realismMode === 'new';
 
     for (const npc of witnesses) {
       const dist = npc.position.distanceTo(killPos);
-      if (npc.role === 'civilian') {
+      if (
+        npc.role === 'civilian' ||
+        (isNewMode &&
+          (npc.role === 'collector' ||
+            npc.role === 'poor' ||
+            npc.role === 'gentleman'))
+      ) {
         npc.alertState = 'fleeing';
         npc.alertTimer = 18;
+        if (isNewMode) {
+          npc.witnessPhase = 'shock_stop';
+          npc.witnessPhaseTimer = 0.65;
+          npc.witnessFocusPos = killPos.clone();
+          npc.chatPartnerId = null;
+          npc.chatTimer = 0;
+          npc.targetPosterId = null;
+          npc.rig.posterMesh.visible = false;
+        }
         if (dist < 28) {
           this.speakNpc(
             npc,
@@ -3640,6 +5053,11 @@ export class AssassinEngine {
           this.speakNpc(npc, 'clerk_threat');
         } else {
           npc.alertState = dist < 12 ? 'cowering' : 'fleeing';
+          if (isNewMode && npc.alertState === 'fleeing') {
+            npc.witnessPhase = 'shock_stop';
+            npc.witnessPhaseTimer = 0.6;
+            npc.witnessFocusPos = killPos.clone();
+          }
           npc.alertTimer = 16;
           this.speakNpc(npc, 'clerk_beg');
         }
@@ -3676,34 +5094,244 @@ export class AssassinEngine {
     }
   }
 
+  private determineMeleeHitZone(npc: NpcEntity, dist: number): NpcHitZone {
+    this.camera.getWorldDirection(_camDir);
+    const eyeHeight = this.crouchToggled ? 0.92 : 1.38;
+    const aimY = eyeHeight + _camDir.y * Math.min(2.4, Math.max(0.85, dist)) * 1.15;
+    const rayTipX = this.playerPos.x + _camDir.x * dist;
+    const rayTipZ = this.playerPos.z + _camDir.z * dist;
+    const dx = rayTipX - npc.position.x;
+    const dz = rayTipZ - npc.position.z;
+    const localX = dx * Math.cos(npc.yaw) - dz * Math.sin(npc.yaw);
+
+    if (aimY >= 1.62) return 'head';
+    if (aimY >= 1.35) return 'neck';
+    if (aimY >= 0.85) {
+      if (localX > 0.13) return 'leftArm';
+      if (localX < -0.13) return 'rightArm';
+      if (this.attackCombo === 1 && Math.abs(localX) > 0.08) {
+        return localX >= 0 ? 'leftArm' : 'rightArm';
+      }
+      return 'torso';
+    }
+    return localX >= 0 ? 'leftLeg' : 'rightLeg';
+  }
+
+  private determineProjectileHitZone(
+    npc: NpcEntity,
+    impactPos: THREE.Vector3,
+  ): NpcHitZone {
+    const relY = impactPos.y - npc.position.y;
+    const dx = impactPos.x - npc.position.x;
+    const dz = impactPos.z - npc.position.z;
+    const localX = dx * Math.cos(npc.yaw) - dz * Math.sin(npc.yaw);
+
+    if (relY >= 1.56) return 'head';
+    if (relY >= 1.36) return 'neck';
+    if (relY >= 0.86) {
+      if (localX > 0.14) return 'leftArm';
+      if (localX < -0.14) return 'rightArm';
+      return 'torso';
+    }
+    return localX >= 0 ? 'leftLeg' : 'rightLeg';
+  }
+
+  private severNpcArm(
+    npc: NpcEntity,
+    side: 'left' | 'right',
+    hitDir?: THREE.Vector3,
+  ) {
+    if (npc.severedArm === side) return;
+    npc.severedArm = side;
+    if (side === 'left') {
+      npc.rig.leftForearm.visible = false;
+      npc.rig.leftArmStump.visible = true;
+      npc.rig.wounds.leftArm.visible = true;
+      if (npc.rig.phoneMesh.visible) {
+        npc.rig.phoneMesh.visible = false;
+        npc.callTimer = 0;
+      }
+    } else {
+      npc.rig.rightForearm.visible = false;
+      npc.rig.rightArmStump.visible = true;
+      npc.rig.wounds.rightArm.visible = true;
+      if (npc.rig.weaponGroup.visible || npc.rig.posterMesh.visible || npc.rig.heldBag?.visible) {
+        this.dropNpcHeldProps(npc);
+      }
+      if (npc.rig.weaponGroup.visible) {
+        npc.rig.weaponGroup.visible = false;
+      }
+    }
+
+    const sideSign = side === 'left' ? 1 : -1;
+    const shoulderWorld = new THREE.Vector3(
+      npc.position.x + Math.cos(npc.yaw) * sideSign * 0.25,
+      npc.position.y + 1.15,
+      npc.position.z - Math.sin(npc.yaw) * sideSign * 0.25,
+    );
+    const armDebris = createSeveredNpcArmDebris(this.textures, sideSign);
+    armDebris.position.copy(shoulderWorld);
+    this.scene.add(armDebris);
+    const pushDir = hitDir ? hitDir.clone() : new THREE.Vector3(Math.cos(npc.yaw) * sideSign, 0, -Math.sin(npc.yaw) * sideSign);
+    this.debris.push({
+      mesh: armDebris,
+      velocity: new THREE.Vector3(
+        pushDir.x * 2.2 + (Math.random() - 0.5) * 1.4,
+        2.6 + Math.random() * 1.2,
+        pushDir.z * 2.2 + (Math.random() - 0.5) * 1.4,
+      ),
+      angVel: new THREE.Vector3(
+        (Math.random() - 0.5) * 12,
+        (Math.random() - 0.5) * 10,
+        (Math.random() - 0.5) * 12,
+      ),
+      life: 16,
+    });
+    this.spawnBurst(shoulderWorld, 0x991b1b, 26, 4.4);
+    this.spawnBloodPoolDecal(
+      shoulderWorld.x,
+      this.getGroundHeightAt(shoulderWorld.x, shoulderWorld.z, npc.position.y),
+      shoulderWorld.z,
+      0.62,
+    );
+  }
+
+  private notifyWitnessesOfCrime(victim: NpcEntity, crimePos: THREE.Vector3) {
+    if (victim.witnessTriggered) return;
+    const witnesses = this.getKillWitnesses(victim, crimePos);
+    if (witnesses.length > 0) {
+      victim.witnessTriggered = true;
+      this.onKillWitnessed(witnesses, crimePos);
+    }
+  }
+
   private damageNpc(
     npc: NpcEntity,
     amount: number,
     isStealth: boolean,
     hitDir?: THREE.Vector3,
+    hitKind: 'blade' | 'firearm' | 'blunt' = 'blunt',
+    hitZone: NpcHitZone = 'torso',
   ) {
     if (npc.alertState === 'eliminated') return;
     npc.health -= amount;
+
+    const isNewMode = this.realismMode === 'new';
+    const hitHeight =
+      hitZone === 'head'
+        ? 1.66
+        : hitZone === 'neck'
+          ? 1.46
+          : hitZone === 'leftLeg' || hitZone === 'rightLeg'
+            ? 0.58
+            : 1.22;
     this.spawnBurst(
-      npc.position.clone().add(new THREE.Vector3(0, 1.3, 0)),
+      npc.position.clone().add(new THREE.Vector3(0, hitHeight, 0)),
       0xdc2626,
-      14,
-      3.2,
+      hitZone === 'neck' ? 22 : 14,
+      hitZone === 'neck' ? 3.8 : 3.2,
     );
+
+    if (isNewMode && hitKind !== 'blunt') {
+      if (!npc.wounds) {
+        npc.wounds = {
+          neck: false,
+          torso: false,
+          leftArm: false,
+          rightArm: false,
+          leftLeg: false,
+          rightLeg: false,
+        };
+      }
+      if (hitZone !== 'head') {
+        npc.wounds[hitZone] = true;
+        npc.rig.wounds[hitZone].visible = true;
+      }
+      npc.lastBleedIsStealth = isStealth;
+      npc.lastBleedHitDir = hitDir ? hitDir.clone() : null;
+      npc.bleedDecalAccum = Math.max(npc.bleedDecalAccum ?? 0, 0.35);
+
+      if (hitZone === 'neck') {
+        npc.isThroatCollapsed = true;
+        npc.throatCollapseProgress = Math.max(npc.throatCollapseProgress ?? 0, 0.04);
+        npc.activeGrabZone = 'neck';
+        npc.woundGrabTimer = 6.0;
+        npc.bleedRate = Math.max(
+          npc.bleedRate ?? 0,
+          hitKind === 'blade' ? 36 : 26,
+        );
+        npc.rig.weaponGroup.visible = false;
+        npc.rig.phoneMesh.visible = false;
+        npc.rig.posterMesh.visible = false;
+        this.spawnBloodPoolDecal(
+          npc.position.x,
+          this.getGroundHeightAt(npc.position.x, npc.position.z, npc.position.y),
+          npc.position.z,
+          0.65,
+        );
+        this.notifyWitnessesOfCrime(npc, npc.position);
+      } else if (hitZone === 'leftArm' || hitZone === 'rightArm') {
+        if (hitKind === 'blade' && !npc.severedArm) {
+          this.severNpcArm(
+            npc,
+            hitZone === 'leftArm' ? 'left' : 'right',
+            hitDir,
+          );
+          npc.bleedRate = Math.max(npc.bleedRate ?? 0, 19);
+          npc.activeGrabZone = hitZone;
+          npc.woundGrabTimer = 6.5;
+          this.notifyWitnessesOfCrime(npc, npc.position);
+        } else {
+          npc.bleedRate = Math.max(npc.bleedRate ?? 0, 9.5);
+          npc.activeGrabZone = hitZone;
+          npc.woundGrabTimer = 2.6;
+        }
+      } else if (hitZone === 'torso') {
+        npc.bleedRate = Math.max(npc.bleedRate ?? 0, hitKind === 'blade' ? 9.5 : 8.5);
+        npc.activeGrabZone = 'torso';
+        npc.woundGrabTimer = 2.0;
+      } else if (hitZone === 'leftLeg' || hitZone === 'rightLeg') {
+        npc.bleedRate = Math.max(npc.bleedRate ?? 0, 7.2);
+        npc.activeGrabZone = hitZone;
+        npc.woundGrabTimer = 1.9;
+      }
+    }
 
     if (npc.health <= 0) {
       this.eliminateNpc(npc, isStealth, hitDir);
     } else {
-      // Non-lethal hit: wounded NPC reacts, NO wanted stars until a kill is witnessed!
-      if (npc.role === 'civilian') {
+      if (isNewMode) {
+        npc.hitFlinchTimer = 0.36;
+        if (
+          hitKind === 'blunt' &&
+          ((isStealth && amount >= 24 && Math.random() < 0.5) || (!isStealth && amount < 45))
+        ) {
+          npc.knockdownTimer = Math.max(npc.knockdownTimer ?? 0, 1.85);
+          if (hitDir) {
+            npc.position.addScaledVector(hitDir, 0.55);
+          }
+        }
+      }
+      // Non-lethal hit: wounded NPC reacts, NO wanted stars until a kill or fatal maiming is witnessed!
+      if (npc.isThroatCollapsed) {
+        npc.alertState = 'cowering';
+      } else if (npc.severedArm === 'right') {
         npc.alertState = 'fleeing';
+        npc.witnessPhase = 'sprint';
+        this.speakNpc(npc, npc.role === 'target' ? 'target_panic' : 'civ_panic_1');
+      } else if (npc.role === 'civilian' || npc.role === 'collector' || npc.role === 'poor' || npc.role === 'gentleman') {
+        npc.alertState = 'fleeing';
+        npc.witnessPhase = 'sprint';
         this.speakNpc(npc, 'civ_panic_1');
       } else if (npc.role === 'clerk' && npc.storeClerkArchetype === 'beg') {
         npc.alertState = 'fleeing';
+        npc.witnessPhase = 'sprint';
         this.speakNpc(npc, 'clerk_beg');
       } else {
         npc.alertState = 'combat';
-        if (npc.role === 'clerk') npc.rig.weaponGroup.visible = true;
+        if (npc.role === 'clerk') {
+          npc.rig.weaponGroup.visible = true;
+        }
         npc.lastKnownPlayerPos = this.playerPos.clone();
         npc.alertTimer = 12;
         this.speakNpc(
@@ -3740,8 +5368,9 @@ export class AssassinEngine {
     hitDir?: THREE.Vector3,
   ) {
     npc.health = 0;
+    npc.bleedRate = 0;
     npc.alertState = 'eliminated';
-    npc.deathTimer = 0.001;
+    npc.deathTimer = npc.isThroatCollapsed ? 0.65 : 0.001;
     npc.ragdollSeed = Math.random() > 0.5 ? 1 : -1;
     npc.rig.alertRing.visible = false;
     npc.rig.muzzleFlash.visible = false;
@@ -3752,7 +5381,7 @@ export class AssassinEngine {
     const npcFwd = new THREE.Vector3(Math.sin(npc.yaw), 0, Math.cos(npc.yaw));
     // Tip backward if hit in front, forward if hit from behind
     npc.ragdollFallDir = npcFwd.dot(kb) < 0 ? -1 : 1;
-    npc.ragdollVel.copy(kb).multiplyScalar(isStealth ? 2.4 : 4.6);
+    npc.ragdollVel.copy(kb).multiplyScalar(npc.isThroatCollapsed ? 0.5 : isStealth ? 2.4 : 4.6);
 
     this.spawnBurst(
       npc.position.clone().add(new THREE.Vector3(0, 1.2, 0)),
@@ -3762,13 +5391,16 @@ export class AssassinEngine {
     );
 
     // Witness check: wanted stars ONLY appear if another living NPC witnesses the kill!
-    const witnesses = this.getKillWitnesses(npc, npc.position);
-    if (witnesses.length > 0) {
-      this.onKillWitnessed(witnesses, npc.position);
+    if (!npc.witnessTriggered) {
+      const witnesses = this.getKillWitnesses(npc, npc.position);
+      if (witnesses.length > 0) {
+        npc.witnessTriggered = true;
+        this.onKillWitnessed(witnesses, npc.position);
+      }
     }
 
     const dist = npc.position.distanceTo(this.playerPos);
-    if (!isStealth && witnesses.length > 0 && dist < 24 && npc.role !== 'civilian') {
+    if (!isStealth && dist < 24 && npc.role !== 'civilian') {
       this.sound.speak('guard_down', { npcId: npc.id, distance: dist, pan: 0 });
     } else {
       this.sound.speak(
@@ -3912,10 +5544,15 @@ export class AssassinEngine {
   private startLoop() {
     const tick = () => {
       if (this.disposed) return;
-      const rawDt = Math.min(0.05, this.clock.getDelta());
-      this.update(rawDt);
-      this.renderer.render(this.scene, this.camera);
+      try {
+        const rawDt = Math.min(0.05, this.clock.getDelta());
+        this.update(rawDt);
+        this.renderer.render(this.scene, this.camera);
+      } catch (err) {
+        console.error('Render loop frame error:', err);
+      }
 
+      if (this.disposed) return;
       if (this.isSoftwareGl) {
         this.afterDraw(tick);
       } else {
@@ -3956,13 +5593,21 @@ export class AssassinEngine {
     this.deathReasonKey = reasonKey;
     this.planeCameraFrozen =
       reasonKey === 'plane_explosion' || reasonKey === 'fall' || reasonKey === 'fall_high';
-    this.sound.setSupermarketMusic(false);
+    this.keys.clear();
+    this.resetVirtualInputs();
+    this.isMouseDragging = false;
+    this.pointerLocked = false;
     this.health = 0;
     this.weaponWheelOpen = false;
     this.appearanceMenuOpen = false;
     this.lockpickMinigameOpen = false;
     this.lockpickCar = null;
     this.smashCar = null;
+    this.hotelRoomMenuOpen = false;
+    this.elevatorMenuOpen = false;
+    this.elevatorRiding = false;
+    this.elevatorPhase = 'idle';
+    this.phoneOpen = false;
     this.ticketKioskOpen = false;
     this.policeMenuOpen = false;
     this.supermarketOpen = false;
@@ -3982,9 +5627,18 @@ export class AssassinEngine {
     }
 
     this.phase = 'defeat';
-    this.sound.playDeathWasted();
-    if (document.pointerLockElement) {
-      document.exitPointerLock?.();
+    try {
+      this.sound.setSupermarketMusic(false);
+      this.sound.playDeathWasted();
+    } catch {
+      // ignore audio error on death
+    }
+    try {
+      if (document.pointerLockElement) {
+        document.exitPointerLock?.();
+      }
+    } catch {
+      // ignore pointer lock exit error
     }
     this.emitSnapshot();
   }
@@ -4026,8 +5680,9 @@ export class AssassinEngine {
   }
 
   private updateIntro(rawDt: number) {
-    const car = this.vehicles[0];
-    if (!car) {
+    const { playerCar, policeCar, policeCar2, policeCar3, garbageTruck } =
+      this.getIntroVehicles();
+    if (!playerCar) {
       this.phase = 'briefing';
       this.emitSnapshot();
       return;
@@ -4036,94 +5691,430 @@ export class AssassinEngine {
     this.introTime += rawDt;
     const t = this.introTime;
 
+    const flashCruiser = (pc: DriveableVehicleSpec | undefined, phaseOffset: number) => {
+      if (!pc?.lightbarRed || !pc?.lightbarBlue) return;
+      const redOn = Math.floor(t * 10 + phaseOffset) % 2 === 0;
+      (pc.lightbarRed.material as THREE.MeshStandardMaterial).emissiveIntensity =
+        redOn ? 3.5 : 0.2;
+      (pc.lightbarBlue.material as THREE.MeshStandardMaterial).emissiveIntensity =
+        redOn ? 0.2 : 3.5;
+    };
+    flashCruiser(policeCar, 0);
+    flashCruiser(policeCar2, 1);
+    flashCruiser(policeCar3, 0);
+
     if (this.introCrashTime < 0) {
-      car.speed = THREE.MathUtils.lerp(27, 34, Math.min(1, t / 4.2));
-      car.position.z -= car.speed * rawDt;
-      car.root.position.copy(car.position);
-      car.root.rotation.y = car.yaw;
-      for (const w of car.wheels) {
-        w.rotation.x += (car.speed * rawDt) / 0.34;
+      // Player speeds north down Downtown Central Avenue toward north crash wall (z = -114.5)
+      const speedPhase =
+        t < 5.15
+          ? 23.5
+          : THREE.MathUtils.lerp(25, 38, Math.min(1, (t - 5.15) / 1.55));
+      playerCar.speed = speedPhase;
+      playerCar.position.z -= playerCar.speed * rawDt;
+      playerCar.root.position.copy(playerCar.position);
+      playerCar.root.rotation.y = playerCar.yaw;
+      for (const w of playerCar.wheels) {
+        w.rotation.x += (playerCar.speed * rawDt) / 0.34;
       }
-      car.steeringWheel.rotation.z = Math.sin(t * 2.5) * 0.08;
-      this.playerPos.copy(car.position);
+      playerCar.steeringWheel.rotation.z = Math.sin(t * 2.5) * 0.08;
+      this.playerPos.copy(playerCar.position);
       this.updateDynamicLights();
 
-      if (t < 2.2) {
-        // Exterior speeding car chase/tracking shot
-        car.driverHands.visible = false;
-        const p = t / 2.2;
-        if (t < 1.1) {
-          this.camera.position.set(
-            car.position.x - 4.2 + p * 3.0,
-            1.45,
-            car.position.z - 8.2,
+      const movePursuer = (
+        pc: DriveableVehicleSpec | undefined,
+        x: number,
+        z: number,
+        yaw = Math.PI,
+      ) => {
+        if (!pc) return;
+        pc.position.set(x, 0.08, z);
+        pc.yaw = yaw;
+        pc.root.position.copy(pc.position);
+        pc.root.rotation.y = pc.yaw;
+        for (const w of pc.wheels) {
+          w.rotation.x += (24 * rawDt) / 0.34;
+        }
+      };
+
+      if (t < 1.5) {
+        // Phase 1 (0 - 1.5s): Several police cruisers aggressively pursuing player
+        playerCar.driverHands.visible = false;
+        playerCar.driverModel.visible = true;
+        playerCar.driverModel.position.set(0.36, 0.96, -0.18);
+        playerCar.driverModel.rotation.set(0, 0, 0);
+
+        movePursuer(policeCar, -2.4, playerCar.position.z + 10.4 - t * 0.5);
+        movePursuer(policeCar2, 2.2, playerCar.position.z + 12.6 - t * 0.6);
+        movePursuer(
+          policeCar3,
+          -0.6 + Math.sin(t * 2.1) * 0.35,
+          playerCar.position.z + 19.8 - t * 0.8,
+        );
+
+        const p = t / 1.5;
+        this.camera.position.set(
+          playerCar.position.x - 3.8 + p * 1.1,
+          2.05,
+          playerCar.position.z + 21.5 - p * 3.5,
+        );
+        this.camera.lookAt(playerCar.position.x + 0.3, 1.05, playerCar.position.z + 2.5);
+      } else if (t < 2.48) {
+        // Phase 2 (1.5 - 2.48s): Window rolls down, player leans out & fires toward lead police officer's face
+        const rollP = Math.min(1, (t - 1.5) / 0.42);
+        const leanP = THREE.MathUtils.clamp((t - 1.72) / 0.42, 0, 1);
+        if (playerCar.leftWindowPane) {
+          playerCar.leftWindowPane.position.y = THREE.MathUtils.lerp(1.18, 0.72, rollP);
+        }
+        playerCar.driverModel.position.set(
+          THREE.MathUtils.lerp(0.36, 0.92, leanP),
+          THREE.MathUtils.lerp(0.96, 1.06, leanP),
+          -0.16,
+        );
+        playerCar.driverModel.rotation.y = THREE.MathUtils.lerp(0, Math.PI * 0.88, leanP);
+        playerCar.driverModel.rotation.z = THREE.MathUtils.lerp(0, -0.22, leanP);
+        if (playerCar.driverPistol) playerCar.driverPistol.visible = leanP > 0.32;
+
+        movePursuer(policeCar, -2.4, playerCar.position.z + 9.4);
+        movePursuer(policeCar2, 2.2, playerCar.position.z + 11.4);
+        movePursuer(policeCar3, -0.5, playerCar.position.z + 18.2);
+
+        if (t >= 2.38 && !this.introShotFired) {
+          this.introShotFired = true;
+          this.sound.playPistolShot(0);
+          this.sound.speak('intro_chase_shot', { force: true });
+          this.spawnBurst(
+            new THREE.Vector3(playerCar.position.x - 1.05, 1.24, playerCar.position.z + 0.55),
+            0xfde047,
+            10,
+            2.6,
           );
-          this.camera.lookAt(car.position.x, 0.9, car.position.z);
+        }
+
+        // Camera outside driver window capturing window roll-down, player leaning out, and pursuing cops
+        this.camera.position.set(
+          playerCar.position.x - 2.65,
+          1.48,
+          playerCar.position.z - 2.15,
+        );
+        this.camera.lookAt(
+          playerCar.position.x - 0.5,
+          1.18,
+          playerCar.position.z + 5.5,
+        );
+      } else if (t < 4.05) {
+        // Phase 3 (2.48 - 4.05s): Camera shifts to officer's car!
+        // Officer (head & body intact) clearly visible behind windshield as bullet pierces glass ->
+        // leaves small bullet hole + cracks; blood sprays from officer's intact head & splatters slightly on glass!
+        if (playerCar.driverPistol) playerCar.driverPistol.visible = false;
+        movePursuer(policeCar, -2.4, playerCar.position.z + 9.4);
+        movePursuer(policeCar2, 2.2, playerCar.position.z + 11.0);
+        movePursuer(policeCar3, -0.5, playerCar.position.z + 17.5);
+
+        if (policeCar) {
+          const hitX = policeCar.position.x - 0.36;
+          const hitY = 1.25;
+          const hitZ = policeCar.position.z - 0.92;
+
+          // Visible bullet passing toward & through the windshield
+          if (this.introBulletMesh) {
+            if (t < 2.74) {
+              const bp = (t - 2.48) / 0.26;
+              this.introBulletMesh.visible = true;
+              this.introBulletMesh.position.set(
+                hitX,
+                THREE.MathUtils.lerp(1.24, hitY, bp),
+                THREE.MathUtils.lerp(policeCar.position.z - 2.25, hitZ + 0.15, bp),
+              );
+            } else {
+              this.introBulletMesh.visible = false;
+            }
+          }
+
+          if (t >= 2.74 && !this.introBulletHit) {
+            this.introBulletHit = true;
+            // Windshield remains INTACT & VISIBLE; bloodDecal reveals small hole, radiating cracks & slight blood splatter!
+            policeCar.windshield.visible = true;
+            if (policeCar.bloodDecal) policeCar.bloodDecal.visible = true;
+            this.sound.playGlassShatter();
+            this.spawnBurst(new THREE.Vector3(hitX, hitY, hitZ), 0xe0f2fe, 10, 2.1);
+            // Blood spray erupting inside the cab from the officer's intact head
+            this.spawnBurst(
+              new THREE.Vector3(hitX, hitY + 0.02, policeCar.position.z + 0.22),
+              0x991b1b,
+              36,
+              3.5,
+            );
+          }
+
+          // Subtle follow-up crimson spray inside cabin while officer's head tilts back intact
+          if (t >= 2.74 && t < 3.45 && Math.random() < 0.38) {
+            this.spawnBurst(
+              new THREE.Vector3(hitX, hitY + 0.01, policeCar.position.z + 0.28),
+              0x991b1b,
+              4,
+              2.2,
+            );
+          }
+
+          if (this.introBulletHit && policeCar.driverHead) {
+            policeCar.driverHead.rotation.x = THREE.MathUtils.damp(
+              policeCar.driverHead.rotation.x,
+              -0.32,
+              12,
+              rawDt,
+            );
+            policeCar.driverHead.rotation.y = THREE.MathUtils.damp(
+              policeCar.driverHead.rotation.y,
+              0.22,
+              12,
+              rawDt,
+            );
+            policeCar.driverHead.rotation.z = THREE.MathUtils.damp(
+              policeCar.driverHead.rotation.z,
+              -0.34,
+              12,
+              rawDt,
+            );
+          }
+
+          // Close-up camera right ahead of the officer's windshield framing officer's intact head, face & body
+          this.camera.position.set(
+            policeCar.position.x - 0.38,
+            1.37,
+            policeCar.position.z - 2.38,
+          );
+          this.camera.lookAt(
+            policeCar.position.x - 0.34,
+            1.23,
+            policeCar.position.z + 0.16,
+          );
+        }
+      } else if (t < 5.25) {
+        // Phase 4 (4.05 - 5.25s): Shot officer's cruiser veers toward the other police car & collides;
+        // Player pulls back in, rolls window up, and turns forward!
+        if (this.introBulletMesh) this.introBulletMesh.visible = false;
+        const veerP = (t - 4.05) / 1.2;
+
+        // Player pulls back inside and turns forward
+        playerCar.driverModel.position.x = THREE.MathUtils.damp(
+          playerCar.driverModel.position.x,
+          0.36,
+          9,
+          rawDt,
+        );
+        playerCar.driverModel.position.y = THREE.MathUtils.damp(
+          playerCar.driverModel.position.y,
+          0.96,
+          9,
+          rawDt,
+        );
+        playerCar.driverModel.rotation.y = THREE.MathUtils.damp(
+          playerCar.driverModel.rotation.y,
+          0,
+          9,
+          rawDt,
+        );
+        playerCar.driverModel.rotation.z = THREE.MathUtils.damp(
+          playerCar.driverModel.rotation.z,
+          0,
+          9,
+          rawDt,
+        );
+        if (playerCar.leftWindowPane) {
+          playerCar.leftWindowPane.position.y = THREE.MathUtils.lerp(0.72, 1.18, Math.min(1, veerP * 1.4));
+        }
+
+        if (policeCar && policeCar2) {
+          if (!this.introPoliceCrashed) {
+            policeCar.position.x += rawDt * 6.8;
+            policeCar.position.z -= rawDt * 18.5;
+            policeCar.yaw = Math.PI - veerP * 0.68;
+            policeCar.root.position.copy(policeCar.position);
+            policeCar.root.rotation.y = policeCar.yaw;
+
+            policeCar2.position.z -= rawDt * 19.0;
+            policeCar2.root.position.copy(policeCar2.position);
+
+            if (veerP >= 0.52) {
+              this.introPoliceCrashed = true;
+              // Keep shot officer's bullet-holed windshield intact & visible through the collision!
+              policeCar.windshieldBroken = true;
+              policeCar.windshield.visible = true;
+              this.damageVehicleAt(policeCar, 18, 'front');
+              this.damageVehicleAt(policeCar2, 19, 'front');
+              this.sound.playMetalCrash(0.95);
+              this.spawnBurst(
+                new THREE.Vector3(
+                  (policeCar.position.x + policeCar2.position.x) * 0.5,
+                  1.05,
+                  policeCar.position.z - 0.8,
+                ),
+                0xfbbf24,
+                36,
+                5.8,
+              );
+            }
+          } else {
+            // Both crashed police cruisers skid & spin out together while cruiser 3 swerves past
+            policeCar.position.x += rawDt * 2.2;
+            policeCar.position.z -= rawDt * 8.5;
+            policeCar.yaw -= rawDt * 0.85;
+            policeCar.root.position.copy(policeCar.position);
+            policeCar.root.rotation.y = policeCar.yaw;
+
+            policeCar2.position.x += rawDt * 3.0;
+            policeCar2.position.z -= rawDt * 7.8;
+            policeCar2.yaw += rawDt * 0.95;
+            policeCar2.root.position.copy(policeCar2.position);
+            policeCar2.root.rotation.y = policeCar2.yaw;
+          }
+        }
+
+        if (policeCar3) {
+          policeCar3.position.x -= rawDt * 2.5;
+          policeCar3.position.z -= rawDt * 17.0;
+          policeCar3.yaw = Math.PI + Math.min(0.25, veerP * 0.25);
+          policeCar3.root.position.copy(policeCar3.position);
+          policeCar3.root.rotation.y = policeCar3.yaw;
+        }
+
+        if (t < 4.78 && policeCar && policeCar2) {
+          // Show police car veering into and slamming the other police car
+          this.camera.position.set(
+            policeCar2.position.x + 4.4,
+            2.15,
+            policeCar2.position.z - 5.2,
+          );
+          this.camera.lookAt(
+            (policeCar.position.x + policeCar2.position.x) * 0.5,
+            1.15,
+            policeCar.position.z,
+          );
         } else {
-          const swing = (t - 1.1) / 1.1;
+          // Cut to player finishing turning around inside cab right before shifting to First-Person!
           this.camera.position.set(
-            car.position.x + 2.8 - swing * 2.4,
-            1.65 + swing * 0.35,
-            car.position.z + 5.8 - swing * 0.6,
+            playerCar.position.x - 1.15,
+            1.38,
+            playerCar.position.z - 2.95,
           );
-          this.camera.lookAt(car.position.x, 1.0, car.position.z - 8);
+          this.camera.lookAt(playerCar.position.x - 0.34, 1.2, playerCar.position.z);
         }
       } else {
-        // Sudden cut to First-Person Driver Perspective!
-        car.driverHands.visible = true;
-        if (this.camera.fov !== 72) {
-          this.camera.fov = 72;
+        // Phase 5 (5.25s+): Perspective shifts to First-Person; hurtling toward the concrete wall!
+        // A garbage truck suddenly appears, crashing into the player & knocking them away from the wall!
+        playerCar.driverModel.visible = false;
+        playerCar.driverHands.visible = true;
+        if (this.camera.fov !== 74) {
+          this.camera.fov = 74;
           this.camera.updateProjectionMatrix();
         }
-        // Driver eye inside left-seat (+X local -> -X world when yaw = Math.PI)
         this.camera.position.set(
-          car.position.x - 0.35,
-          car.position.y + 1.18,
-          car.position.z - 0.02,
+          playerCar.position.x - 0.35,
+          playerCar.position.y + 1.18,
+          playerCar.position.z - 0.02,
         );
-        // Brief glance to side right after shifting POV, then lock eyes straight ahead toward the wall!
-        const fpT = t - 2.2;
-        const glanceOffset =
-          fpT < 0.65 ? Math.sin((fpT / 0.65) * Math.PI) * 3.8 : 0;
         this.camera.lookAt(
-          car.position.x - 0.35 + glanceOffset,
-          car.position.y + 1.06 + Math.sin(t * 14) * 0.008,
-          car.position.z - 28,
+          playerCar.position.x - 0.35,
+          playerCar.position.y + 1.06 + Math.sin(t * 16) * 0.009,
+          playerCar.position.z - 28,
         );
-      }
 
-      if (car.position.z <= -111.7) {
-        this.introCrashTime = t;
-        this.introShake = 0.65;
-        car.speed = 0;
-        car.driverHands.visible = false;
-        this.damageVehicleAt(car, 30, 'front');
-        this.spawnBurst(
-          new THREE.Vector3(car.position.x, 1.2, -113.5),
-          0xfbbf24,
-          36,
-          6.0,
-        );
+        // Garbage truck suddenly bursts out from the east intersection right before the wall!
+        if (garbageTruck && playerCar.position.z <= -79.5) {
+          const truckP = THREE.MathUtils.clamp((-79.5 - playerCar.position.z) / 19.7, 0, 1);
+          garbageTruck.position.x = THREE.MathUtils.lerp(22.0, -1.2, truckP);
+          garbageTruck.position.z = THREE.MathUtils.lerp(-100.8, -99.8, truckP);
+          garbageTruck.yaw = THREE.MathUtils.lerp(-Math.PI / 2, -Math.PI * 0.56, truckP);
+          garbageTruck.root.position.copy(garbageTruck.position);
+          garbageTruck.root.rotation.y = garbageTruck.yaw;
+          for (const w of garbageTruck.wheels) {
+            w.rotation.x += rawDt * 26;
+          }
+          if (!this.introTruckSaved && truckP > 0.22) {
+            this.introTruckSaved = true;
+            this.sound.playCarHorn();
+          }
+        }
+
+        // Just before the concrete wall (z = -114.5), Garbage Truck T-bones player car at z = -99.2!
+        if (playerCar.position.z <= -99.2) {
+          this.introCrashTime = t;
+          this.introShake = 0.92;
+          playerCar.speed = 0;
+          playerCar.driverHands.visible = true;
+          this.damageVehicleAt(playerCar, 24, 'front');
+          this.sound.playMetalCrash(1.0);
+          this.spawnBurst(
+            new THREE.Vector3(playerCar.position.x + 0.5, 1.1, -99.2),
+            0xfbbf24,
+            40,
+            6.5,
+          );
+          this.sound.speak('intro_saved_p2', { force: true });
+        }
       }
     } else {
+      // Phase 6: First-person impact knocks the player sideways & away from the wall -> reveal partner inside Garbage Truck!
       const postT = t - this.introCrashTime;
-      this.introShake = Math.max(0, this.introShake - rawDt * 1.4);
-      const sx = (Math.random() - 0.5) * this.introShake * 0.38;
-      const sy = (Math.random() - 0.5) * this.introShake * 0.38;
-      const pull = Math.min(1, postT / 1.15);
+      this.introShake = Math.max(0, this.introShake - rawDt * 1.35);
+      const sx = (Math.random() - 0.5) * this.introShake * 0.34;
+      const sy = (Math.random() - 0.5) * this.introShake * 0.34;
 
-      if (this.camera.fov !== 60) {
-        this.camera.fov = 60;
-        this.camera.updateProjectionMatrix();
+      const knockP = Math.min(1, postT / 0.72);
+      const easeKnock = 1 - Math.pow(1 - knockP, 2);
+      // Knock player car sideways (-X) and backward (+Z, AWAY from the z=-114.5 wall!)
+      playerCar.position.x = THREE.MathUtils.lerp(-2.4, -6.2, easeKnock);
+      playerCar.position.z = THREE.MathUtils.lerp(-99.2, -93.8, easeKnock);
+      playerCar.yaw = THREE.MathUtils.lerp(Math.PI, Math.PI + 0.92, easeKnock);
+      playerCar.root.position.copy(playerCar.position);
+      playerCar.root.rotation.y = playerCar.yaw;
+
+      if (garbageTruck) {
+        garbageTruck.position.x = THREE.MathUtils.lerp(-1.2, -2.2, easeKnock);
+        garbageTruck.position.z = THREE.MathUtils.lerp(-99.8, -98.6, easeKnock);
+        garbageTruck.yaw = THREE.MathUtils.lerp(-Math.PI * 0.56, -Math.PI * 0.62, easeKnock);
+        garbageTruck.root.position.copy(garbageTruck.position);
+        garbageTruck.root.rotation.y = garbageTruck.yaw;
       }
-      this.camera.position.set(
-        car.position.x - 0.35 - pull * 2.4 + sx,
-        car.position.y + 1.2 + pull * 1.3 + sy,
-        car.position.z + pull * 5.8,
-      );
-      this.camera.lookAt(car.position.x, 1.05, -113.2);
 
-      if (postT >= 1.15) {
+      if (postT < 0.52) {
+        // Stay inside shaking First-Person cabin while getting knocked off-course away from the wall
+        playerCar.driverHands.visible = true;
+        playerCar.driverModel.visible = false;
+        const sinY = Math.sin(playerCar.yaw);
+        const cosY = Math.cos(playerCar.yaw);
+        const eyeX = playerCar.position.x + cosY * 0.35 + sx * 0.4;
+        const eyeZ = playerCar.position.z - sinY * 0.35;
+        this.camera.position.set(eyeX, playerCar.position.y + 1.18 + sy * 0.4, eyeZ);
+        this.camera.lookAt(
+          eyeX + sinY * 22,
+          playerCar.position.y + 1.06 + sy * 0.25,
+          eyeZ + cosY * 22,
+        );
+      } else {
+        // Pull back to reveal the other player inside the Garbage Truck + player's knocked-away wrecked car
+        playerCar.driverHands.visible = false;
+        const pull = Math.min(1, (postT - 0.52) / 1.75);
+        if (this.camera.fov !== 56) {
+          this.camera.fov = 56;
+          this.camera.updateProjectionMatrix();
+        }
+        const truckFocusX = garbageTruck ? garbageTruck.position.x : -2.2;
+        const truckFocusZ = garbageTruck ? garbageTruck.position.z : -98.6;
+
+        this.camera.position.set(
+          THREE.MathUtils.lerp(playerCar.position.x - 1.2, truckFocusX + 5.6, pull) + sx,
+          THREE.MathUtils.lerp(1.45, 2.7, pull) + sy,
+          THREE.MathUtils.lerp(playerCar.position.z + 2.5, truckFocusZ + 8.8, pull),
+        );
+        this.camera.lookAt(
+          THREE.MathUtils.lerp(playerCar.position.x, playerCar.position.x - 1.2, pull),
+          1.38,
+          THREE.MathUtils.lerp(playerCar.position.z, truckFocusZ - 1.2, pull),
+        );
+      }
+
+      if (postT >= 2.7) {
         this.phase = 'briefing';
         this.emitSnapshot();
       }
@@ -4224,7 +6215,12 @@ export class AssassinEngine {
         return;
       }
       this.ragdollProgress = Math.min(1, this.ragdollProgress + rawDt * 1.4);
-      applyRagdollPose(this.assassin, this.ragdollProgress, this.ragdollSeed);
+      applyRagdollPose(
+        this.assassin,
+        this.ragdollProgress,
+        this.ragdollSeed,
+        this.realismMode === 'new',
+      );
       updateClothPhysics(
         this.assassin,
         0,
@@ -4248,15 +6244,24 @@ export class AssassinEngine {
     }
 
     if (this.phase === 'briefing') {
-      // Hover camera dramatically over the crashed intro wreckage behind the title card
-      const car = this.vehicles[0];
-      if (car && this.introCrashTime >= 0) {
+      // Hover camera framing BOTH the Garbage Truck and the knocked-away wrecked car on center-right
+      const { playerCar, garbageTruck } = this.getIntroVehicles();
+      const focusCar = garbageTruck ?? playerCar;
+      if (playerCar && focusCar) {
         this.camera.position.set(
-          car.position.x - 2.6 + Math.sin(this.totalTime * 0.3) * 0.6,
-          car.position.y + 2.4,
-          car.position.z + 5.8,
+          focusCar.position.x + 5.8 + Math.sin(this.totalTime * 0.25) * 0.75,
+          2.7,
+          focusCar.position.z + 9.2,
         );
-        this.camera.lookAt(car.position.x, 1.0, -113.2);
+        this.camera.lookAt(
+          playerCar.position.x - 1.4,
+          1.35,
+          focusCar.position.z - 1.4,
+        );
+        if (garbageTruck?.beaconMesh) {
+          const pulse = 0.6 + 1.8 * Math.abs(Math.sin(this.totalTime * 6));
+          (garbageTruck.beaconMesh.material as THREE.MeshStandardMaterial).emissiveIntensity = pulse;
+        }
       } else {
         this.updateCamera(rawDt);
       }
@@ -4272,6 +6277,7 @@ export class AssassinEngine {
     this.attackCooldown = Math.max(0, this.attackCooldown - dt);
     this.kunaiCooldown = Math.max(0, this.kunaiCooldown - dt);
     this.attackAnim = Math.max(0, this.attackAnim - dt * 3.4);
+    this.playerFlinchTimer = Math.max(0, this.playerFlinchTimer - dt);
 
     if (this.activeCinematic === 'boutique_greet') {
       this.updateBoutiqueCinematic(rawDt);
@@ -4410,6 +6416,21 @@ export class AssassinEngine {
       return;
     }
 
+    if (this.activeCinematic === 'carjack_pull_out') {
+      this.updateCarjackCinematic(rawDt);
+      this.updateDynamicLights();
+      this.sound.updateSpatialVoices(this.playerPos, this.camYaw, (npcId) => {
+        const found = this.npcs.find((n) => n.id === npcId);
+        return found ? found.position : null;
+      });
+      this.snapshotTimer += rawDt;
+      if (this.snapshotTimer >= 0.08) {
+        this.snapshotTimer = 0;
+        this.emitSnapshot();
+      }
+      return;
+    }
+
     const inSupermarketNow =
       this.currentMap === 'city' &&
       this.phase === 'playing' &&
@@ -4488,11 +6509,27 @@ export class AssassinEngine {
 
     this.updateRegeneration(dt);
     this.updateTrafficVehicles(dt);
+    for (const v of this.vehicles) {
+      if (v.beaconMesh) {
+        const on = Math.floor(this.totalTime * 5) % 2 === 0;
+        (v.beaconMesh.material as THREE.MeshStandardMaterial).emissiveIntensity =
+          v === this.activeVehicle || v.isNpcTraffic ? (on ? 2.8 : 0.25) : 0.4;
+      }
+    }
     if (this.activeVehicle) {
       this.updateVehicleDriving(dt);
+      if (this.activeVehicle.variant === 'garbage_truck') {
+        const autoTrash = this.trashStops.find(
+          (ts) => !ts.collected && ts.pos.distanceTo(this.activeVehicle!.position) < 2.9,
+        );
+        if (autoTrash) {
+          this.collectTrashStop(autoTrash);
+        }
+      }
     } else {
       this.updatePlayer(dt);
     }
+    this.updateRemotePlayers(rawDt);
     this.updateProjectiles(dt);
     this.updatePoliceResponse(dt);
     this.updateNpcs(dt);
@@ -5079,7 +7116,12 @@ export class AssassinEngine {
   }
 
   private updateBirds(dt: number) {
-    const startleRange = this.keys.has('ShiftLeft') || this.keys.has('ShiftRight') ? 6.2 : 3.6;
+    const startleRange =
+      this.keys.has('ShiftLeft') ||
+      this.keys.has('ShiftRight') ||
+      this.virtualSprint
+        ? 6.2
+        : 3.6;
     for (const b of this.birds) {
       if (b.isSkyBird) {
         b.orbitAngle += dt * (this.weather === 'rain' ? 0.14 : 0.24);
@@ -5189,8 +7231,9 @@ export class AssassinEngine {
     if (t >= 2.7) {
       this.activeCinematic = 'none';
       this.hasWine = true;
-      this.assassin.handWeapons.wineBottle.visible = false;
-      setAssassinWeaponVisual(this.assassin, this.equippedWeapon);
+      this.consumableInventory.wine += 1;
+      this.equippedConsumable = 'wine';
+      this.refreshHandVisual();
       this.camera.fov = 58;
       this.camera.updateProjectionMatrix();
       this.requestPointerLock();
@@ -5219,15 +7262,16 @@ export class AssassinEngine {
 
     if (t >= 1.25 && !this.wineDeliveryRewarded) {
       this.wineDeliveryRewarded = true;
-      this.hasWine = false;
+      this.consumableInventory.wine = Math.max(0, this.consumableInventory.wine - 1);
+      this.hasWine = this.consumableInventory.wine > 0;
+      if (this.equippedConsumable === 'wine') this.equippedConsumable = null;
       this.wineDelivered = true;
       this.suitRewardClaimed = true;
-      this.assassin.handWeapons.wineBottle.visible = false;
       this.cash += 600;
       this.health = this.maxHealth;
       this.kunaiCooldown = 0;
       this.equippedWeapon = 'pistol';
-      setAssassinWeaponVisual(this.assassin, 'pistol');
+      this.refreshHandVisual();
       this.sound.playWinePour();
       this.sound.playHeistPickup();
       if (gentleman) {
@@ -5556,18 +7600,24 @@ export class AssassinEngine {
     const car = this.activeVehicle;
     if (!car) return;
 
-    const throttle =
+    const kbThrottle =
       (this.keys.has('KeyW') || this.keys.has('ArrowUp') ? 1 : 0) -
       (this.keys.has('KeyS') || this.keys.has('ArrowDown') ? 1 : 0);
-    const steerInput =
+    const throttle = THREE.MathUtils.clamp(
+      kbThrottle + this.virtualThrottle,
+      -1,
+      1,
+    );
+    const kbSteer =
       (this.keys.has('KeyA') || this.keys.has('ArrowLeft') ? 1 : 0) -
       (this.keys.has('KeyD') || this.keys.has('ArrowRight') ? 1 : 0);
-    const handbrake = this.keys.has('Space');
+    const steerInput = THREE.MathUtils.clamp(kbSteer + this.virtualSteer, -1, 1);
+    const handbrake = this.keys.has('Space') || this.virtualHandbrake;
 
     if (throttle > 0) {
-      car.speed = Math.min(car.maxSpeed, car.speed + car.accel * dt);
+      car.speed = Math.min(car.maxSpeed, car.speed + car.accel * throttle * dt);
     } else if (throttle < 0) {
-      car.speed = Math.max(-12, car.speed - (car.accel + 2) * dt);
+      car.speed = Math.max(-12, car.speed + (car.accel + 2) * throttle * dt);
     } else {
       car.speed = THREE.MathUtils.damp(car.speed, 0, handbrake ? 6 : 1.6, dt);
     }
@@ -5583,7 +7633,7 @@ export class AssassinEngine {
     car.yaw += steerInput * steerRate * dt;
 
     // Smooth camera follow behind car
-    if (!this.pointerLocked && !this.isMouseDragging) {
+    if (!this.pointerLocked && !this.isMouseDragging && !this.isTouchLooking) {
       this.camYaw = this.dampAngle(this.camYaw, car.yaw + Math.PI, 3.2, dt);
     }
 
@@ -5651,7 +7701,12 @@ export class AssassinEngine {
         if (npc.alertState === 'eliminated') continue;
         const d = npc.position.distanceTo(car.position);
         if (d < 2.25) {
-          this.damageNpc(npc, impactSpeed * 9, false);
+          const bumpDmg =
+            this.realismMode === 'new' && impactSpeed < 9.5
+              ? impactSpeed * 4.5
+              : impactSpeed * 9;
+          _v3.subVectors(npc.position, car.position).setY(0).normalize();
+          this.damageNpc(npc, bumpDmg, false, _v3);
         }
       }
     }
@@ -5761,13 +7816,21 @@ export class AssassinEngine {
       if (this.keys.has('KeyS') || this.keys.has('ArrowDown')) moveZ -= 1;
       if (this.keys.has('KeyA') || this.keys.has('ArrowLeft')) moveX -= 1;
       if (this.keys.has('KeyD') || this.keys.has('ArrowRight')) moveX += 1;
+      if (Math.abs(this.virtualMoveX) > 0.08 || Math.abs(this.virtualMoveZ) > 0.08) {
+        moveX = THREE.MathUtils.clamp(moveX + this.virtualMoveX, -1, 1);
+        moveZ = THREE.MathUtils.clamp(moveZ + this.virtualMoveZ, -1, 1);
+      }
     }
 
-    const moving = moveX !== 0 || moveZ !== 0;
+    const rawMag = Math.hypot(moveX, moveZ);
+    const moving = rawMag > 0.08;
+    const analogScale = moving ? Math.min(1, Math.max(0.35, rawMag)) : 0;
     const sprinting =
       moving &&
       !this.crouchToggled &&
-      (this.keys.has('ShiftLeft') || this.keys.has('ShiftRight')) &&
+      (this.keys.has('ShiftLeft') ||
+        this.keys.has('ShiftRight') ||
+        this.virtualSprint) &&
       this.stamina > 5;
 
     if (sprinting) {
@@ -5782,7 +7845,7 @@ export class AssassinEngine {
     const legMult = injuredLegs === 2 ? 0.42 : injuredLegs === 1 ? 0.68 : 1.0;
 
     const baseSpeed = this.crouchToggled ? 3.4 : sprinting ? 9.4 : 5.8;
-    const speed = moving ? baseSpeed * legMult : 0;
+    const speed = moving ? baseSpeed * legMult * analogScale : 0;
 
     if (moving) {
       _forward.set(-Math.sin(this.camYaw), 0, -Math.cos(this.camYaw));
@@ -5844,44 +7907,320 @@ export class AssassinEngine {
     this.assassin.root.rotation.y = this.playerYaw;
 
     const stride = moving ? Math.sin(this.walkPhase) : 0;
+    const strideCos = moving ? Math.cos(this.walkPhase) : 0;
+    const isNewMode = this.realismMode === 'new';
     const limpDrop =
       injuredLegs > 0 && moving ? Math.abs(Math.sin(this.walkPhase)) * 0.1 : 0;
+    const cogBounce =
+      isNewMode && moving && !this.crouchToggled
+        ? Math.cos(this.walkPhase * 2) * (sprinting ? 0.052 : 0.025)
+        : 0;
 
-    const targetPelvisY = (this.crouchToggled ? 0.66 : 0.94) - limpDrop;
+    const targetPelvisY = (this.crouchToggled ? 0.66 : 0.94) - limpDrop + cogBounce;
     this.assassin.pelvis.position.y = THREE.MathUtils.damp(
       this.assassin.pelvis.position.y,
       targetPelvisY,
-      12,
-      dt,
-    );
-    this.assassin.torsoPivot.rotation.x = THREE.MathUtils.damp(
-      this.assassin.torsoPivot.rotation.x,
-      this.crouchToggled ? 0.4 : sprinting ? 0.22 : 0.05,
-      10,
+      14,
       dt,
     );
 
-    const legAmp = this.crouchToggled ? 0.35 : sprinting ? 0.85 : 0.58;
+    const aimingGun =
+      this.equippedWeapon === 'pistol' || this.equippedWeapon === 'shotgun';
+    const legAmp = this.crouchToggled ? 0.35 : sprinting ? (isNewMode ? 0.96 : 0.85) : 0.58;
     const leftLegAngle = stride * legAmp;
     const rightLegAngle = -stride * legAmp;
     this.assassin.limbs.leftLeg.pivot.rotation.x = leftLegAngle;
     this.assassin.limbs.rightLeg.pivot.rotation.x = rightLegAngle;
 
-    const aimingGun =
-      this.equippedWeapon === 'pistol' || this.equippedWeapon === 'shotgun';
-    const slashSwing =
-      this.attackAnim > 0 ? Math.sin(this.attackAnim * Math.PI) * 1.85 : 0;
     const activeArm =
       this.attackCombo === 0 &&
       this.limbs.rightArm.condition !== 'severed'
         ? 'right'
         : 'left';
 
-    this.assassin.limbs.leftArm.pivot.rotation.x =
-      -stride * legAmp * 0.7 - (activeArm === 'left' ? slashSwing : 0);
-    this.assassin.limbs.rightArm.pivot.rotation.x = aimingGun
-      ? -Math.PI * 0.44 + (this.attackAnim > 0 ? 0.18 : 0)
-      : stride * legAmp * 0.7 - (activeArm === 'right' ? slashSwing : 0);
+    if (isNewMode) {
+      // Video 3 (GTA street realism) + Video 2 (athletic sprint arc) kinematics
+      const swingArmDir = activeArm === 'right' ? 1 : -1;
+      const punchPhase =
+        this.attackAnim > 0 && !aimingGun ? THREE.MathUtils.clamp(1 - this.attackAnim, 0, 1) : 0;
+      const flinching = this.playerFlinchTimer > 0 && !aimingGun;
+
+      // Pelvis weight shift & counter-rotating spine/chest
+      this.assassin.pelvis.position.x = THREE.MathUtils.damp(
+        this.assassin.pelvis.position.x,
+        moving ? stride * 0.024 : 0.014,
+        10,
+        dt,
+      );
+      this.assassin.pelvis.rotation.z = THREE.MathUtils.damp(
+        this.assassin.pelvis.rotation.z,
+        moving ? stride * (sprinting ? 0.055 : 0.038) : 0.032,
+        10,
+        dt,
+      );
+      this.assassin.pelvis.rotation.y = THREE.MathUtils.damp(
+        this.assassin.pelvis.rotation.y,
+        moving ? -stride * 0.09 : 0.04,
+        10,
+        dt,
+      );
+
+      let targetTorsoX = this.crouchToggled ? 0.42 : sprinting ? 0.3 : moving ? 0.07 : 0.03;
+      let targetWaistY = moving ? stride * (sprinting ? 0.22 : 0.13) : -0.04;
+      const targetWaistZ = moving ? -stride * 0.042 : -0.024;
+      if (punchPhase > 0) {
+        if (punchPhase < 0.26) {
+          const w = punchPhase / 0.26;
+          targetWaistY = -swingArmDir * 0.42 * w;
+          targetTorsoX = 0.14;
+        } else if (punchPhase < 0.56) {
+          const w = (punchPhase - 0.26) / 0.3;
+          targetWaistY = swingArmDir * THREE.MathUtils.lerp(-0.42, 0.56, w);
+          targetTorsoX = 0.28 * w;
+        } else {
+          const w = (punchPhase - 0.56) / 0.44;
+          targetWaistY = swingArmDir * 0.56 * (1 - w);
+          targetTorsoX = THREE.MathUtils.lerp(0.28, 0.1, w);
+        }
+      } else if (flinching) {
+        targetTorsoX = -0.22;
+      }
+
+      this.assassin.torsoPivot.rotation.x = THREE.MathUtils.damp(
+        this.assassin.torsoPivot.rotation.x,
+        targetTorsoX,
+        14,
+        dt,
+      );
+      this.assassin.waistPivot.rotation.y = THREE.MathUtils.damp(
+        this.assassin.waistPivot.rotation.y,
+        targetWaistY,
+        14,
+        dt,
+      );
+      this.assassin.waistPivot.rotation.z = THREE.MathUtils.damp(
+        this.assassin.waistPivot.rotation.z,
+        targetWaistZ,
+        10,
+        dt,
+      );
+      this.assassin.chestPivot.rotation.y = THREE.MathUtils.damp(
+        this.assassin.chestPivot.rotation.y,
+        moving ? stride * 0.08 : 0,
+        10,
+        dt,
+      );
+      this.assassin.chestPivot.rotation.x = THREE.MathUtils.damp(
+        this.assassin.chestPivot.rotation.x,
+        moving ? Math.cos(this.walkPhase * 2) * 0.03 : Math.sin(this.totalTime * 2.0) * 0.024,
+        8,
+        dt,
+      );
+
+      // Heel-strike -> stance cushion -> swing knee tuck -> toe-off ankle roll
+      const swingCurlL = moving ? Math.max(0, strideCos) : 0;
+      const swingCurlR = moving ? Math.max(0, -strideCos) : 0;
+      const pushOffL = moving ? Math.max(0, -stride) : 0;
+      const pushOffR = moving ? Math.max(0, stride) : 0;
+      const leftKneeBend = this.crouchToggled
+        ? 0.62
+        : moving
+          ? (sprinting ? 0.22 : 0.14) +
+            swingCurlL * (sprinting ? 1.15 : 0.72) +
+            pushOffL * (sprinting ? 0.55 : 0.32)
+          : 0.06;
+      const rightKneeBend = this.crouchToggled
+        ? 0.62
+        : moving
+          ? (sprinting ? 0.22 : 0.14) +
+            swingCurlR * (sprinting ? 1.15 : 0.72) +
+            pushOffR * (sprinting ? 0.55 : 0.32)
+          : 0.08;
+
+      this.assassin.limbs.leftLeg.lowerPivot.rotation.x = THREE.MathUtils.damp(
+        this.assassin.limbs.leftLeg.lowerPivot.rotation.x,
+        leftKneeBend,
+        16,
+        dt,
+      );
+      this.assassin.limbs.rightLeg.lowerPivot.rotation.x = THREE.MathUtils.damp(
+        this.assassin.limbs.rightLeg.lowerPivot.rotation.x,
+        rightKneeBend,
+        16,
+        dt,
+      );
+      this.assassin.limbs.leftLeg.distalPivot.rotation.x = moving
+        ? THREE.MathUtils.clamp(pushOffL * 0.36 - Math.max(0, stride) * 0.26, -0.3, 0.38)
+        : 0;
+      this.assassin.limbs.rightLeg.distalPivot.rotation.x = moving
+        ? THREE.MathUtils.clamp(pushOffR * 0.36 - Math.max(0, -stride) * 0.26, -0.3, 0.38)
+        : 0;
+
+      // Arms, Elbows & Wrists (Aiming / Boxing Combo / Hit Flinch / Dynamic Sprint & Swagger)
+      let lArmX = moving ? -stride * legAmp * (sprinting ? 0.85 : 0.58) : 0.04;
+      let rArmX = moving ? stride * legAmp * (sprinting ? 0.85 : 0.58) : -0.02;
+      let lArmZ = 0.07;
+      let rArmZ = -0.07;
+      let lElbow = moving
+        ? sprinting
+          ? -1.32 - Math.max(0, stride) * 0.32
+          : -0.36 - Math.max(0, stride) * 0.42
+        : -0.24;
+      let rElbow = moving
+        ? sprinting
+          ? -1.32 - Math.max(0, -stride) * 0.32
+          : -0.36 - Math.max(0, -stride) * 0.42
+        : -0.26;
+
+      if (aimingGun) {
+        lArmX = -Math.PI * 0.32;
+        lArmZ = -0.32;
+        lElbow = -0.95;
+        rArmX = -Math.PI * 0.44 + (this.attackAnim > 0 ? 0.18 : 0);
+        rArmZ = -0.04;
+        rElbow = -0.34 + (this.attackAnim > 0 ? -0.18 : 0);
+      } else if (punchPhase > 0) {
+        let strikeArmX = -0.95;
+        let strikeArmZ = -0.15;
+        let strikeElbow = -1.65;
+        if (punchPhase < 0.26) {
+          const w = punchPhase / 0.26;
+          strikeArmX = THREE.MathUtils.lerp(-0.95, 0.32, w);
+          strikeArmZ = -0.34 * w;
+          strikeElbow = -1.55;
+        } else if (punchPhase < 0.56) {
+          const w = (punchPhase - 0.26) / 0.3;
+          strikeArmX = THREE.MathUtils.lerp(0.32, -1.52, w);
+          strikeArmZ = -0.34 * (1 - w);
+          strikeElbow = THREE.MathUtils.lerp(-1.55, -0.14, w);
+        } else {
+          const w = (punchPhase - 0.56) / 0.44;
+          strikeArmX = THREE.MathUtils.lerp(-1.52, -0.88, w);
+          strikeElbow = THREE.MathUtils.lerp(-0.14, -1.45, w);
+        }
+        if (activeArm === 'right') {
+          rArmX = strikeArmX;
+          rArmZ = strikeArmZ;
+          rElbow = strikeElbow;
+          lArmX = -1.18;
+          lArmZ = 0.12;
+          lElbow = -1.72;
+        } else {
+          lArmX = strikeArmX;
+          lArmZ = -strikeArmZ;
+          lElbow = strikeElbow;
+          rArmX = -1.18;
+          rArmZ = -0.12;
+          rElbow = -1.72;
+        }
+      } else if (flinching) {
+        lArmX = -1.25;
+        rArmX = -1.2;
+        lElbow = -1.62;
+        rElbow = -1.58;
+      }
+
+      this.assassin.limbs.leftArm.pivot.rotation.x = THREE.MathUtils.damp(
+        this.assassin.limbs.leftArm.pivot.rotation.x,
+        lArmX,
+        18,
+        dt,
+      );
+      this.assassin.limbs.rightArm.pivot.rotation.x = THREE.MathUtils.damp(
+        this.assassin.limbs.rightArm.pivot.rotation.x,
+        rArmX,
+        18,
+        dt,
+      );
+      this.assassin.limbs.leftArm.pivot.rotation.z = THREE.MathUtils.damp(
+        this.assassin.limbs.leftArm.pivot.rotation.z,
+        lArmZ,
+        14,
+        dt,
+      );
+      this.assassin.limbs.rightArm.pivot.rotation.z = THREE.MathUtils.damp(
+        this.assassin.limbs.rightArm.pivot.rotation.z,
+        rArmZ,
+        14,
+        dt,
+      );
+      this.assassin.limbs.leftArm.lowerPivot.rotation.x = THREE.MathUtils.damp(
+        this.assassin.limbs.leftArm.lowerPivot.rotation.x,
+        lElbow,
+        18,
+        dt,
+      );
+      this.assassin.limbs.rightArm.lowerPivot.rotation.x = THREE.MathUtils.damp(
+        this.assassin.limbs.rightArm.lowerPivot.rotation.x,
+        rElbow,
+        18,
+        dt,
+      );
+      this.assassin.limbs.leftArm.distalPivot.rotation.x =
+        moving && !aimingGun && punchPhase === 0 ? stride * 0.14 : 0;
+      this.assassin.limbs.rightArm.distalPivot.rotation.x =
+        moving && !aimingGun && punchPhase === 0 ? -stride * 0.14 : 0;
+
+      // Neck & Head stabilization + camera look tracking
+      let headLookDiff = this.camYaw + Math.PI - this.playerYaw;
+      while (headLookDiff > Math.PI) headLookDiff -= Math.PI * 2;
+      while (headLookDiff < -Math.PI) headLookDiff += Math.PI * 2;
+      const clampedNeck = THREE.MathUtils.clamp(headLookDiff, -0.58, 0.58);
+      this.assassin.neckPivot.rotation.y = THREE.MathUtils.damp(
+        this.assassin.neckPivot.rotation.y,
+        clampedNeck * 0.55 - (moving ? stride * 0.08 : 0),
+        9,
+        dt,
+      );
+      this.assassin.headPivot.rotation.y = THREE.MathUtils.damp(
+        this.assassin.headPivot.rotation.y,
+        clampedNeck * 0.45,
+        9,
+        dt,
+      );
+      const targetHeadX = flinching
+        ? -0.34
+        : -THREE.MathUtils.clamp(this.camPitch * 0.35, -0.3, 0.3) -
+          (sprinting ? 0.18 : 0);
+      this.assassin.headPivot.rotation.x = THREE.MathUtils.damp(
+        this.assassin.headPivot.rotation.x,
+        targetHeadX,
+        10,
+        dt,
+      );
+    } else {
+      // Classic Old mode: original stiff joints
+      const slashSwing =
+        this.attackAnim > 0 ? Math.sin(this.attackAnim * Math.PI) * 1.85 : 0;
+      this.assassin.pelvis.position.x = 0;
+      this.assassin.pelvis.rotation.y = 0;
+      this.assassin.pelvis.rotation.z = 0;
+      this.assassin.torsoPivot.rotation.x = THREE.MathUtils.damp(
+        this.assassin.torsoPivot.rotation.x,
+        this.crouchToggled ? 0.4 : sprinting ? 0.22 : 0.05,
+        10,
+        dt,
+      );
+      this.assassin.limbs.leftArm.pivot.rotation.x =
+        -stride * legAmp * 0.7 - (activeArm === 'left' ? slashSwing : 0);
+      this.assassin.limbs.rightArm.pivot.rotation.x = aimingGun
+        ? -Math.PI * 0.44 + (this.attackAnim > 0 ? 0.18 : 0)
+        : stride * legAmp * 0.7 - (activeArm === 'right' ? slashSwing : 0);
+      this.assassin.limbs.leftLeg.lowerPivot.rotation.x = 0;
+      this.assassin.limbs.rightLeg.lowerPivot.rotation.x = 0;
+      this.assassin.limbs.leftLeg.distalPivot.rotation.x = 0;
+      this.assassin.limbs.rightLeg.distalPivot.rotation.x = 0;
+      this.assassin.limbs.leftArm.lowerPivot.rotation.x = 0;
+      this.assassin.limbs.rightArm.lowerPivot.rotation.x = 0;
+      this.assassin.limbs.leftArm.distalPivot.rotation.x = 0;
+      this.assassin.limbs.rightArm.distalPivot.rotation.x = 0;
+      this.assassin.limbs.leftArm.pivot.rotation.z = 0;
+      this.assassin.limbs.rightArm.pivot.rotation.z = 0;
+      this.assassin.waistPivot.rotation.set(0, 0, 0);
+      this.assassin.chestPivot.rotation.set(0, 0, 0);
+      this.assassin.neckPivot.rotation.set(0, 0, 0);
+      this.assassin.headPivot.rotation.set(0, 0, 0);
+    }
 
     const yawRate = dt > 0.0001 ? (this.playerYaw - this.prevPlayerYaw) / dt : 0;
     this.prevPlayerYaw = this.playerYaw;
@@ -5996,8 +8335,34 @@ export class AssassinEngine {
             p.position.y <= npc.position.y + 1.88
           ) {
             const hitDir = p.velocity.clone().setY(0).normalize();
-            const dmg = p.isSilent ? Math.max(p.damage, 125) : p.damage;
-            this.damageNpc(npc, dmg, p.isSilent, hitDir);
+            if (this.realismMode === 'new') {
+              const zone = this.determineProjectileHitZone(npc, p.position);
+              const hitKind: 'blade' | 'firearm' = p.isBlade ? 'blade' : 'firearm';
+              const zoneDmg =
+                npc.isThroatCollapsed
+                  ? 95
+                  : zone === 'head'
+                    ? Math.max(p.damage * 2.2, 130)
+                    : zone === 'neck'
+                      ? p.isBlade
+                        ? 44
+                        : 46
+                      : zone === 'leftArm' || zone === 'rightArm'
+                        ? p.isBlade
+                          ? 32
+                          : 28
+                        : zone === 'leftLeg' || zone === 'rightLeg'
+                          ? p.isBlade
+                            ? 34
+                            : 26
+                          : p.isBlade
+                            ? 42
+                            : Math.min(p.damage, 42);
+              this.damageNpc(npc, zoneDmg, p.isSilent, hitDir, hitKind, zone);
+            } else {
+              const dmg = p.isSilent ? Math.max(p.damage, 125) : p.damage;
+              this.damageNpc(npc, dmg, p.isSilent, hitDir);
+            }
             remove = true;
             break;
           }
@@ -6075,6 +8440,8 @@ export class AssassinEngine {
 
     if (this.health <= 0) {
       this.triggerWasted('combat');
+    } else if (this.realismMode === 'new') {
+      this.playerFlinchTimer = 0.34;
     }
   }
 
@@ -6377,9 +8744,221 @@ export class AssassinEngine {
     this.cinematicTimer += rawDt;
     const t = this.cinematicTimer;
 
-    if (!this.marshalThreatSpoken && t >= 0.45) {
+    if (this.realismMode !== 'new') {
+      if (!this.marshalThreatSpoken && t >= 0.45) {
+        this.marshalThreatSpoken = true;
+        const lead = this.npcs.find((n) => n.role === 'marshal');
+        if (lead) {
+          this.speakNpc(lead, 'marshal_threat');
+        } else {
+          this.sound.speak('marshal_threat', { force: true });
+        }
+      }
+
+      this.assassin.root.position.copy(this.playerPos);
+      this.assassin.root.rotation.y = Math.PI;
+      this.assassin.limbs.rightArm.pivot.rotation.x = -Math.PI * 0.42;
+
+      for (const m of this.npcs) {
+        if (m.role !== 'marshal') continue;
+        m.yaw = 0;
+        m.rig.root.position.copy(m.position);
+        m.rig.root.rotation.y = 0;
+        m.rig.rightArm.rotation.x = -Math.PI * 0.48;
+      }
+
+      const sweep = Math.min(1, t / 3.0);
+      this.camera.fov = 52;
+      this.camera.updateProjectionMatrix();
+      this.camera.position.set(
+        THREE.MathUtils.lerp(1.4, -1.2, sweep),
+        1.75,
+        THREE.MathUtils.lerp(4.0, 9.2, sweep),
+      );
+      this.camera.lookAt(0, 1.35, -6.0);
+
+      if (t >= 3.1) {
+        this.activeCinematic = 'none';
+        this.camera.fov = 58;
+        this.camera.updateProjectionMatrix();
+        for (const m of this.npcs) {
+          if (m.role === 'marshal') {
+            m.alertState = 'combat';
+            m.lastKnownPlayerPos = this.playerPos.clone();
+            m.alertTimer = 30;
+            m.attackCooldown = 1.1;
+          }
+        }
+        this.requestPointerLock();
+        this.emitSnapshot();
+      }
+      return;
+    }
+
+    // NEW MODE: Player seated casually with arms behind head -> Two LCPD Police Officers board ->
+    // Player looks at them slowly, turns head away, then quickly snaps gaze back startled,
+    // pulling arms down from behind head and sitting upright!
+    const officers = this.npcs.filter((n) => n.role === 'marshal');
+    const seatX = -1.82;
+    const seatZ = 11.56;
+
+    // 1. Hide pistol while lounging seated; pull pistol when stepping into aisle at 5.05s
+    setAssassinWeaponVisual(
+      this.assassin,
+      t >= 5.05 ? 'pistol' : 'unarmed',
+      null,
+    );
+
+    if (t < 5.05) {
+      this.playerPos.set(seatX, 0, seatZ);
+      this.playerYaw = Math.PI;
+    } else {
+      const standP = THREE.MathUtils.clamp((t - 5.05) / 0.4, 0, 1);
+      const standEase = standP * standP * (3 - 2 * standP);
+      this.playerPos.set(
+        THREE.MathUtils.lerp(seatX, 0, standEase),
+        0,
+        THREE.MathUtils.lerp(seatZ, 11.8, standEase),
+      );
+      this.playerYaw = Math.PI;
+    }
+    this.assassin.root.position.copy(this.playerPos);
+    this.assassin.root.rotation.y = this.playerYaw;
+
+    // Seated vs upright blend
+    const isSeated = t < 5.05;
+    if (isSeated) {
+      this.assassin.pelvis.position.set(0, 0.56, 0);
+      this.assassin.pelvis.rotation.set(0, 0, 0);
+      this.assassin.limbs.leftLeg.pivot.rotation.set(-1.45, 0, 0.08);
+      this.assassin.limbs.rightLeg.pivot.rotation.set(-1.45, 0, -0.08);
+      this.assassin.limbs.leftLeg.lowerPivot.rotation.set(1.45, 0, 0);
+      this.assassin.limbs.rightLeg.lowerPivot.rotation.set(1.45, 0, 0);
+    } else {
+      const standP = THREE.MathUtils.clamp((t - 5.05) / 0.4, 0, 1);
+      this.assassin.pelvis.position.set(0, THREE.MathUtils.lerp(0.56, 0.94, standP), 0);
+      this.assassin.limbs.leftLeg.pivot.rotation.set(THREE.MathUtils.lerp(-1.45, 0, standP), 0, 0);
+      this.assassin.limbs.rightLeg.pivot.rotation.set(THREE.MathUtils.lerp(-1.45, 0, standP), 0, 0);
+      this.assassin.limbs.leftLeg.lowerPivot.rotation.set(THREE.MathUtils.lerp(1.45, 0.06, standP), 0, 0);
+      this.assassin.limbs.rightLeg.lowerPivot.rotation.set(THREE.MathUtils.lerp(1.45, 0.06, standP), 0, 0);
+    }
+
+    // Arms behind head -> pulled down briskly at 3.95s..4.35s while sitting upright!
+    let armsBehind = 1.0;
+    let sitUpright = 0.0;
+    if (t >= 3.95 && t < 5.05) {
+      const pPull = THREE.MathUtils.clamp((t - 3.95) / 0.36, 0, 1);
+      const snap = 1 - Math.pow(1 - pPull, 3);
+      armsBehind = 1.0 - snap;
+      sitUpright = snap;
+    } else if (t >= 5.05) {
+      armsBehind = 0.0;
+      sitUpright = 1.0;
+    }
+
+    // Recline torso back (-0.22) while relaxed -> sit upright (+0.06) when startled!
+    this.assassin.waistPivot.rotation.set(0, 0, 0);
+    this.assassin.torsoPivot.rotation.set(
+      THREE.MathUtils.lerp(-0.22, 0.06, sitUpright),
+      0,
+      0,
+    );
+    this.assassin.chestPivot.rotation.set(0, 0, 0);
+
+    // Arms behind head vs hands down at sides/lap
+    const armX = THREE.MathUtils.lerp(-0.18, -2.52, armsBehind);
+    const armZ = THREE.MathUtils.lerp(0.14, 0.56, armsBehind);
+    const elbowX = THREE.MathUtils.lerp(-0.68, -1.88, armsBehind);
+    const elbowZ = THREE.MathUtils.lerp(0.06, -0.44, armsBehind);
+
+    if (t < 5.05) {
+      this.assassin.limbs.leftArm.pivot.rotation.set(armX, 0, armZ);
+      this.assassin.limbs.rightArm.pivot.rotation.set(armX, 0, -armZ);
+      this.assassin.limbs.leftArm.lowerPivot.rotation.set(elbowX, 0, elbowZ);
+      this.assassin.limbs.rightArm.lowerPivot.rotation.set(elbowX, 0, -elbowZ);
+    } else {
+      const standP = THREE.MathUtils.clamp((t - 5.05) / 0.4, 0, 1);
+      this.assassin.limbs.leftArm.pivot.rotation.set(-0.25, 0, 0.12);
+      this.assassin.limbs.rightArm.pivot.rotation.set(
+        THREE.MathUtils.lerp(-0.18, -Math.PI * 0.42, standP),
+        0,
+        -0.06,
+      );
+      this.assassin.limbs.leftArm.lowerPivot.rotation.set(-0.45, 0, 0);
+      this.assassin.limbs.rightArm.lowerPivot.rotation.set(-0.34, 0, 0);
+    }
+
+    // Head turn sequence:
+    // 0..2.25s: looking ahead (0)
+    // 2.25..3.15s: looks slowly toward boarding police in aisle (-0.68)
+    // 3.15..3.95s: turns head slowly away toward window (+0.48)
+    // 3.95..4.22s: quickly snaps gaze back toward the officers (-0.78), startled chin lift!
+    let headTurn = 0;
+    let headPitch = 0.04;
+    if (t >= 2.25 && t < 3.15) {
+      const p = (t - 2.25) / 0.9;
+      const ease = p * p * (3 - 2 * p);
+      headTurn = THREE.MathUtils.lerp(0, -0.68, ease);
+      headPitch = THREE.MathUtils.lerp(0.04, -0.05, ease);
+    } else if (t >= 3.15 && t < 3.95) {
+      const p = (t - 3.15) / 0.8;
+      const ease = p * p * (3 - 2 * p);
+      headTurn = THREE.MathUtils.lerp(-0.68, 0.48, ease);
+      headPitch = THREE.MathUtils.lerp(-0.05, 0.05, ease);
+    } else if (t >= 3.95) {
+      const p = THREE.MathUtils.clamp((t - 3.95) / 0.24, 0, 1);
+      const snap = 1 - Math.pow(1 - p, 4);
+      headTurn = THREE.MathUtils.lerp(0.48, -0.76, snap);
+      const startleJolt = p < 0.7 ? Math.sin((p / 0.7) * Math.PI) * -0.14 : -0.06;
+      headPitch = startleJolt;
+      if (t >= 5.05) {
+        const pReset = THREE.MathUtils.clamp((t - 5.05) / 0.4, 0, 1);
+        headTurn = THREE.MathUtils.lerp(-0.76, 0, pReset);
+        headPitch = THREE.MathUtils.lerp(-0.06, 0, pReset);
+      }
+    }
+    this.assassin.neckPivot.rotation.set(0, headTurn * 0.55, 0);
+    this.assassin.headPivot.rotation.set(headPitch, headTurn * 0.45, 0);
+
+    // Two police officers board from forward door at t = 1.05s and walk down aisle!
+    const boardWalk = t < 1.05 ? 0 : THREE.MathUtils.clamp((t - 1.05) / 3.1, 0, 1);
+    officers.forEach((m, idx) => {
+      const startZ = idx === 0 ? -15.0 : -15.8;
+      const endZ = idx === 0 ? -3.4 : -5.1;
+      const xPos = idx === 0 ? -0.42 : 0.42;
+      m.position.set(xPos, 0, THREE.MathUtils.lerp(startZ, endZ, boardWalk));
+      m.yaw = 0;
+      m.rig.root.position.copy(m.position);
+      m.rig.root.rotation.y = 0;
+
+      if (t >= 1.05 && t < 4.15) {
+        const w = t * 7.2 + idx * 1.4;
+        const s = Math.sin(w) * 0.52;
+        m.rig.leftLeg.rotation.x = s;
+        m.rig.rightLeg.rotation.x = -s;
+        m.rig.leftKnee.rotation.x = 0.16 + Math.max(0, -Math.cos(w)) * 0.65;
+        m.rig.rightKnee.rotation.x = 0.16 + Math.max(0, Math.cos(w)) * 0.65;
+        m.rig.leftArm.rotation.x = -s * 0.45;
+        m.rig.rightArm.rotation.x = t > 3.6 ? -Math.PI * 0.44 : s * 0.45;
+        m.rig.leftForearm.rotation.x = -0.35;
+        m.rig.rightForearm.rotation.x = -0.42;
+        m.rig.neckPivot.rotation.y = Math.sin(t * 2.1 + idx) * 0.42;
+      } else {
+        m.rig.leftLeg.rotation.x = 0;
+        m.rig.rightLeg.rotation.x = 0;
+        m.rig.leftKnee.rotation.x = 0.08;
+        m.rig.rightKnee.rotation.x = 0.08;
+        m.rig.leftArm.rotation.x = -0.2;
+        m.rig.rightArm.rotation.x = -Math.PI * 0.48;
+        m.rig.leftForearm.rotation.x = -0.35;
+        m.rig.rightForearm.rotation.x = -0.32;
+        m.rig.neckPivot.rotation.y = -0.18;
+      }
+    });
+
+    if (!this.marshalThreatSpoken && t >= 4.05) {
       this.marshalThreatSpoken = true;
-      const lead = this.npcs.find((n) => n.role === 'marshal');
+      const lead = officers[0];
       if (lead) {
         this.speakNpc(lead, 'marshal_threat');
       } else {
@@ -6387,39 +8966,44 @@ export class AssassinEngine {
       }
     }
 
-    this.assassin.root.position.copy(this.playerPos);
-    this.assassin.root.rotation.y = Math.PI;
-    this.assassin.limbs.rightArm.pivot.rotation.x = -Math.PI * 0.42;
-
-    for (const m of this.npcs) {
-      if (m.role !== 'marshal') continue;
-      m.yaw = 0;
-      m.rig.root.position.copy(m.position);
-      m.rig.root.rotation.y = 0;
-      m.rig.rightArm.rotation.x = -Math.PI * 0.48;
+    // Camera beats matching the sequence
+    this.camera.fov = t >= 2.25 && t < 5.05 ? 46 : 54;
+    this.camera.updateProjectionMatrix();
+    if (t < 1.05) {
+      // Relaxed seated shot showing arms folded behind head
+      this.camera.position.set(-0.52, 1.32, 9.25);
+      this.camera.lookAt(-1.78, 1.14, 11.55);
+    } else if (t < 2.25) {
+      // Suddenly, two police officers board down the cabin aisle
+      this.camera.position.set(0.55, 1.48, 3.6);
+      this.camera.lookAt(0, 1.25, -10.5);
+    } else if (t < 5.05) {
+      // Seated player's slow look -> turn away -> startled snap back + pull arms down & sit upright
+      this.camera.position.set(-0.18, 1.35, 8.95);
+      this.camera.lookAt(-1.55, 1.15, 11.45);
+    } else {
+      const p = THREE.MathUtils.clamp((t - 5.05) / 0.4, 0, 1);
+      this.camera.position.set(
+        THREE.MathUtils.lerp(-0.18, 0.55, p),
+        THREE.MathUtils.lerp(1.35, 1.68, p),
+        THREE.MathUtils.lerp(8.95, 15.1, p),
+      );
+      this.camera.lookAt(0, 1.32, 2.0);
     }
 
-    const sweep = Math.min(1, t / 3.0);
-    this.camera.fov = 52;
-    this.camera.updateProjectionMatrix();
-    this.camera.position.set(
-      THREE.MathUtils.lerp(1.4, -1.2, sweep),
-      1.75,
-      THREE.MathUtils.lerp(4.0, 9.2, sweep),
-    );
-    this.camera.lookAt(0, 1.35, -6.0);
-
-    if (t >= 3.1) {
+    if (t >= 5.45) {
       this.activeCinematic = 'none';
       this.camera.fov = 58;
       this.camera.updateProjectionMatrix();
-      for (const m of this.npcs) {
-        if (m.role === 'marshal') {
-          m.alertState = 'combat';
-          m.lastKnownPlayerPos = this.playerPos.clone();
-          m.alertTimer = 30;
-          m.attackCooldown = 1.1;
-        }
+      this.assassin.neckPivot.rotation.set(0, 0, 0);
+      this.assassin.headPivot.rotation.set(0, 0, 0);
+      this.assassin.limbs.leftArm.lowerPivot.rotation.set(0, 0, 0);
+      this.assassin.limbs.rightArm.lowerPivot.rotation.set(0, 0, 0);
+      for (const m of officers) {
+        m.alertState = 'combat';
+        m.lastKnownPlayerPos = this.playerPos.clone();
+        m.alertTimer = 30;
+        m.attackCooldown = 1.1;
       }
       this.requestPointerLock();
       this.emitSnapshot();
@@ -6462,6 +9046,14 @@ export class AssassinEngine {
   }
 
   private spawnBloodPoolDecal(x: number, y: number, z: number, radius: number) {
+    if (this.decals.length >= 96) {
+      const oldest = this.decals.shift();
+      if (oldest) {
+        this.scene.remove(oldest);
+        oldest.geometry.dispose();
+        (oldest.material as THREE.Material).dispose();
+      }
+    }
     const geo = new THREE.CircleGeometry(radius, 18);
     geo.rotateX(-Math.PI / 2);
     const mat = new THREE.MeshStandardMaterial({
@@ -6538,7 +9130,7 @@ export class AssassinEngine {
       this.playerPos.set(impactX, streetY, impactZ);
       this.assassin.root.position.copy(this.playerPos);
       this.assassin.root.rotation.set(0, 0.35, 0);
-      applyRagdollPose(this.assassin, 1.0, 1);
+      applyRagdollPose(this.assassin, 1.0, 1, this.realismMode === 'new');
 
       if (!this.fallGoreSpawned) {
         this.fallGoreSpawned = true;
@@ -6684,6 +9276,23 @@ export class AssassinEngine {
     const anyKilled = this.npcs.some(
       (n) => n.alertState === 'eliminated' && !n.disposed && !n.isDynamicSpawn,
     );
+    const isNewMode = this.realismMode === 'new';
+    const playerAimingWeapon =
+      isNewMode &&
+      !this.activeVehicle &&
+      this.activeCinematic === 'none' &&
+      !this.isRagdoll &&
+      (this.equippedWeapon === 'pistol' ||
+        this.equippedWeapon === 'shotgun' ||
+        this.equippedWeapon === 'kunai');
+    if (playerAimingWeapon) {
+      this.camera.getWorldDirection(_camDir);
+    }
+    const movingVehicles = isNewMode
+      ? this.vehicles.filter(
+          (v) => (v === this.activeVehicle || v.isNpcTraffic) && Math.abs(v.speed) > 2.2,
+        )
+      : [];
 
     for (const npc of this.npcs) {
       if (npc.disposed) continue;
@@ -6712,6 +9321,116 @@ export class AssassinEngine {
       npc.rig.muzzleFlash.visible = npc.muzzleTimer > 0;
       npc.attackCooldown = Math.max(0, npc.attackCooldown - dt);
       npc.speechCooldown -= dt;
+      npc.chatCooldown = Math.max(0, (npc.chatCooldown ?? 0) - dt);
+      npc.hitFlinchTimer = Math.max(0, (npc.hitFlinchTimer ?? 0) - dt);
+      npc.woundGrabTimer = Math.max(0, (npc.woundGrabTimer ?? 0) - dt);
+
+      // NEW MODE: Continuous bleeding, gore spurts, blood drops & delayed bleed-out death
+      if (isNewMode && (npc.bleedRate ?? 0) > 0) {
+        const bleedRate = npc.bleedRate ?? 0;
+        npc.health -= bleedRate * dt;
+        npc.bleedAccum = (npc.bleedAccum ?? 0) + dt;
+        npc.bleedDecalAccum = (npc.bleedDecalAccum ?? 0) + dt;
+
+        const isHeavyBleed = Boolean(npc.isThroatCollapsed || npc.severedArm);
+        const burstInterval = npc.isThroatCollapsed ? 0.1 : npc.severedArm ? 0.14 : 0.34;
+        if (npc.bleedAccum >= burstInterval) {
+          npc.bleedAccum = 0;
+          let burstY = 1.15;
+          let burstOffX = 0;
+          let burstOffZ = 0;
+          if (npc.isThroatCollapsed) {
+            burstY = THREE.MathUtils.lerp(1.42, 0.48, npc.throatCollapseProgress ?? 0);
+          } else if (npc.severedArm) {
+            const sideSign = npc.severedArm === 'left' ? 1 : -1;
+            burstY = 1.06;
+            burstOffX = Math.cos(npc.yaw) * sideSign * 0.24;
+            burstOffZ = -Math.sin(npc.yaw) * sideSign * 0.24;
+          } else if (npc.wounds?.leftLeg || npc.wounds?.rightLeg) {
+            burstY = 0.62;
+          }
+          this.spawnBurst(
+            new THREE.Vector3(
+              npc.position.x + burstOffX,
+              npc.position.y + burstY,
+              npc.position.z + burstOffZ,
+            ),
+            0x991b1b,
+            isHeavyBleed ? 7 : 3,
+            isHeavyBleed ? 2.4 : 1.1,
+          );
+        }
+
+        const decalInterval = npc.isThroatCollapsed ? 0.48 : npc.severedArm ? 0.55 : 1.25;
+        if (npc.bleedDecalAccum >= decalInterval) {
+          npc.bleedDecalAccum = 0;
+          const groundY = this.getGroundHeightAt(npc.position.x, npc.position.z, npc.position.y);
+          this.spawnBloodPoolDecal(
+            npc.position.x + (Math.random() - 0.5) * 0.28,
+            groundY,
+            npc.position.z + (Math.random() - 0.5) * 0.28,
+            npc.isThroatCollapsed ? 0.56 : npc.severedArm ? 0.36 : 0.2,
+          );
+        }
+
+        if (npc.health <= 0) {
+          this.eliminateNpc(
+            npc,
+            Boolean(npc.lastBleedIsStealth),
+            npc.lastBleedHitDir ?? undefined,
+          );
+          continue;
+        }
+      }
+
+      // NEW MODE: Throat-struck NPC collapses to the ground clutching their throat & bleeding out
+      if (isNewMode && npc.isThroatCollapsed) {
+        npc.throatCollapseProgress = Math.min(
+          1,
+          (npc.throatCollapseProgress ?? 0) + dt * 1.4,
+        );
+        const p = npc.throatCollapseProgress;
+        npc.position.y = this.getGroundHeightAt(npc.position.x, npc.position.z, npc.position.y);
+        this.resolveCircleCollisions(npc.position, 0.44);
+        npc.rig.root.position.copy(npc.position);
+        npc.rig.root.rotation.y = npc.yaw;
+
+        const tremor = Math.sin(this.totalTime * 18) * 0.055;
+        if (p < 0.45) {
+          const q = p / 0.45;
+          npc.rig.bodyPivot.position.y = THREE.MathUtils.lerp(0.94, 0.46, q);
+          npc.rig.bodyPivot.rotation.set(THREE.MathUtils.lerp(0, 0.25, q), 0, 0);
+          npc.rig.leftLeg.rotation.x = THREE.MathUtils.lerp(0, -0.78, q);
+          npc.rig.rightLeg.rotation.x = THREE.MathUtils.lerp(0, -0.58, q);
+          npc.rig.leftKnee.rotation.x = THREE.MathUtils.lerp(0.1, 1.55, q);
+          npc.rig.rightKnee.rotation.x = THREE.MathUtils.lerp(0.1, 1.45, q);
+          npc.rig.spinePivot.rotation.set(THREE.MathUtils.lerp(0.05, 0.36, q), 0, 0);
+        } else {
+          const q = (p - 0.45) / 0.55;
+          npc.rig.bodyPivot.position.y = THREE.MathUtils.lerp(0.46, 0.24, q);
+          npc.rig.bodyPivot.rotation.set(
+            THREE.MathUtils.lerp(0.25, 0.88, q),
+            0,
+            THREE.MathUtils.lerp(0, 0.28, q),
+          );
+          npc.rig.leftLeg.rotation.x = -0.78;
+          npc.rig.rightLeg.rotation.x = -0.45;
+          npc.rig.leftKnee.rotation.x = THREE.MathUtils.lerp(1.55, 0.95, q);
+          npc.rig.rightKnee.rotation.x = THREE.MathUtils.lerp(1.45, 0.85, q);
+          npc.rig.spinePivot.rotation.set(0.28, 0, tremor * 0.5);
+        }
+        npc.rig.neckPivot.rotation.set(0, tremor, 0);
+        npc.rig.head.rotation.set(-0.34 + tremor, tremor * 1.4, 0.14);
+        if (npc.severedArm !== 'left') {
+          npc.rig.leftArm.rotation.set(-1.38, 0.34, -0.34);
+          npc.rig.leftForearm.rotation.set(-1.76 + tremor, 0, 0.22);
+        }
+        if (npc.severedArm !== 'right') {
+          npc.rig.rightArm.rotation.set(-1.38, -0.34, 0.34);
+          npc.rig.rightForearm.rotation.set(-1.76 - tremor, 0, -0.22);
+        }
+        continue;
+      }
 
       const distToPlayer = npc.position.distanceTo(this.playerPos);
       _v1.subVectors(this.playerPos, npc.position);
@@ -6731,31 +9450,22 @@ export class AssassinEngine {
         npc.walkPhase = 0;
         npc.rig.root.position.copy(npc.position);
         npc.rig.root.rotation.y = npc.yaw;
-        npc.rig.leftLeg.rotation.x = THREE.MathUtils.damp(
-          npc.rig.leftLeg.rotation.x,
-          0,
-          12,
-          dt,
-        );
-        npc.rig.rightLeg.rotation.x = THREE.MathUtils.damp(
-          npc.rig.rightLeg.rotation.x,
-          0,
-          12,
-          dt,
-        );
-        npc.rig.leftArm.rotation.x = THREE.MathUtils.damp(
-          npc.rig.leftArm.rotation.x,
-          0,
-          12,
-          dt,
-        );
+        npc.rig.bodyPivot.rotation.set(0, 0, 0);
+        npc.rig.leftLeg.rotation.x = THREE.MathUtils.damp(npc.rig.leftLeg.rotation.x, 0, 12, dt);
+        npc.rig.rightLeg.rotation.x = THREE.MathUtils.damp(npc.rig.rightLeg.rotation.x, 0, 12, dt);
+        npc.rig.leftArm.rotation.x = THREE.MathUtils.damp(npc.rig.leftArm.rotation.x, -0.25, 12, dt);
         npc.rig.rightArm.rotation.x = THREE.MathUtils.damp(
           npc.rig.rightArm.rotation.x,
-          0,
+          isNewMode ? -0.45 + Math.sin(this.totalTime * 4.2) * 0.2 : 0,
           12,
           dt,
         );
-        npc.rig.leftForearm.rotation.x = 0;
+        npc.rig.leftForearm.rotation.x = isNewMode ? -0.35 : 0;
+        npc.rig.rightForearm.rotation.x = isNewMode ? -1.05 + Math.sin(this.totalTime * 4.2) * 0.22 : 0;
+        npc.rig.leftKnee.rotation.x = 0;
+        npc.rig.rightKnee.rotation.x = 0;
+        npc.rig.neckPivot.rotation.y = THREE.MathUtils.damp(npc.rig.neckPivot.rotation.y, 0, 10, dt);
+        npc.rig.head.rotation.x = isNewMode ? Math.sin(this.totalTime * 4) * 0.06 : 0;
         npc.rig.bodyPivot.position.y = THREE.MathUtils.damp(
           npc.rig.bodyPivot.position.y,
           0.94,
@@ -6763,6 +9473,72 @@ export class AssassinEngine {
           dt,
         );
         continue;
+      }
+
+      // NEW MODE: Knockdown sprawl & 2-phase Push-Up Get-Up Recovery (Video 3 0:04-0:07)
+      if (isNewMode && (npc.knockdownTimer ?? 0) > 0) {
+        npc.knockdownTimer = Math.max(0, (npc.knockdownTimer ?? 0) - dt);
+        const totalKd = 1.85;
+        const elapsedKd = Math.max(0, totalKd - npc.knockdownTimer);
+        const pKd = THREE.MathUtils.clamp(elapsedKd / totalKd, 0, 1);
+        npc.position.y = this.getGroundHeightAt(npc.position.x, npc.position.z, npc.position.y);
+        this.resolveCircleCollisions(npc.position, 0.44);
+        npc.rig.root.position.copy(npc.position);
+        npc.rig.root.rotation.y = npc.yaw;
+
+        if (pKd < 0.34) {
+          // Ground sprawl settle
+          const q = pKd / 0.34;
+          npc.rig.bodyPivot.position.y = THREE.MathUtils.lerp(0.24, 0.22, q);
+          npc.rig.bodyPivot.rotation.x = 1.38;
+          npc.rig.bodyPivot.rotation.z = 0.28;
+          npc.rig.spinePivot.rotation.set(0, -0.18, 0);
+          npc.rig.leftArm.rotation.set(-1.35, 0, 0.65);
+          npc.rig.rightArm.rotation.set(-1.1, 0, -0.72);
+          npc.rig.leftForearm.rotation.x = -0.82;
+          npc.rig.rightForearm.rotation.x = -0.92;
+          npc.rig.leftLeg.rotation.x = 0.18;
+          npc.rig.rightLeg.rotation.x = -0.12;
+          npc.rig.leftKnee.rotation.x = 0.58;
+          npc.rig.rightKnee.rotation.x = 0.88;
+        } else if (pKd < 0.7) {
+          // Push-up scramble onto hands & bent knee
+          const q = (pKd - 0.34) / 0.36;
+          npc.rig.bodyPivot.position.y = THREE.MathUtils.lerp(0.22, 0.58, q);
+          npc.rig.bodyPivot.rotation.x = THREE.MathUtils.lerp(1.22, 0.58, q);
+          npc.rig.bodyPivot.rotation.z = THREE.MathUtils.lerp(0.28, 0, q);
+          npc.rig.spinePivot.rotation.set(0.25 * q, 0, 0);
+          npc.rig.leftArm.rotation.set(-0.95, 0, 0.16);
+          npc.rig.rightArm.rotation.set(-0.95, 0, -0.16);
+          npc.rig.leftForearm.rotation.x = THREE.MathUtils.lerp(-0.45, -0.78, q);
+          npc.rig.rightForearm.rotation.x = THREE.MathUtils.lerp(-0.45, -0.78, q);
+          npc.rig.leftLeg.rotation.x = THREE.MathUtils.lerp(0.1, -0.88, q);
+          npc.rig.rightLeg.rotation.x = 0.22;
+          npc.rig.leftKnee.rotation.x = THREE.MathUtils.lerp(0.65, 1.32, q);
+          npc.rig.rightKnee.rotation.x = 0.85;
+        } else {
+          // Rising up onto feet & steadying balance
+          const q = (pKd - 0.7) / 0.3;
+          npc.rig.bodyPivot.position.y = THREE.MathUtils.lerp(0.58, 0.94, q);
+          npc.rig.bodyPivot.rotation.x = THREE.MathUtils.lerp(0.58, 0.05, q);
+          npc.rig.bodyPivot.rotation.z = 0;
+          npc.rig.spinePivot.rotation.set(THREE.MathUtils.lerp(0.25, 0, q), 0, 0);
+          npc.rig.leftArm.rotation.set(THREE.MathUtils.lerp(-0.85, -0.15, q), 0, 0.24 * (1 - q));
+          npc.rig.rightArm.rotation.set(THREE.MathUtils.lerp(-0.85, -0.15, q), 0, -0.24 * (1 - q));
+          npc.rig.leftForearm.rotation.x = THREE.MathUtils.lerp(-0.78, -0.25, q);
+          npc.rig.rightForearm.rotation.x = THREE.MathUtils.lerp(-0.78, -0.25, q);
+          npc.rig.leftLeg.rotation.x = THREE.MathUtils.lerp(-0.88, 0, q);
+          npc.rig.rightLeg.rotation.x = THREE.MathUtils.lerp(0.22, 0, q);
+          npc.rig.leftKnee.rotation.x = THREE.MathUtils.lerp(1.32, 0.08, q);
+          npc.rig.rightKnee.rotation.x = THREE.MathUtils.lerp(0.85, 0.08, q);
+        }
+        npc.rig.head.rotation.x = -0.2;
+        if (npc.knockdownTimer <= 0) {
+          npc.rig.bodyPivot.rotation.set(0, 0, 0);
+        }
+        continue;
+      } else {
+        npc.rig.bodyPivot.rotation.set(0, 0, 0);
       }
 
       const weatherCfg = WEATHER_CONFIGS[this.weather];
@@ -6780,20 +9556,12 @@ export class AssassinEngine {
             .setY(this.playerPos.y + (this.crouchToggled ? 0.9 : 1.5)),
         );
 
-      if (
-        npc.alertState !== 'fighting' &&
-        npc.alertState !== 'arrested' &&
-        npc.alertState !== 'combat'
-      ) {
-        // Check wanted stars & suspicion only for normal pedestrians/clerks/guards
-      }
-
       if (npc.alertState === 'fighting') {
         npc.punchCooldown = Math.max(0, (npc.punchCooldown ?? 0.6) - dt);
-        const targetPos = npc.isPlayerFighter
-          ? this.playerPos
-          : this.npcs.find((o) => o.id === npc.fightTargetId && o.alertState !== 'eliminated')
-              ?.position;
+        const targetNpc = npc.isPlayerFighter
+          ? null
+          : this.npcs.find((o) => o.id === npc.fightTargetId && o.alertState !== 'eliminated');
+        const targetPos = npc.isPlayerFighter ? this.playerPos : targetNpc?.position;
 
         if (!targetPos) {
           npc.alertState = 'patrol';
@@ -6808,9 +9576,15 @@ export class AssassinEngine {
             npc.position.addScaledVector(_v1, 3.4 * dt);
             npc.walkPhase += dt * 9;
           } else if ((npc.punchCooldown ?? 0) <= 0) {
-            npc.punchCooldown = 0.78 + Math.random() * 0.28;
-            npc.fightTimer = 0.35;
+            npc.punchCooldown = 0.85 + Math.random() * 0.35;
+            npc.fightTimer = 0.42;
             this.sound.playPunchImpact();
+            if (isNewMode && targetNpc) {
+              targetNpc.hitFlinchTimer = 0.38;
+              if (Math.random() < 0.24) {
+                targetNpc.knockdownTimer = 1.65;
+              }
+            }
             if (npc.isPlayerFighter && !this.activeVehicle && dist < 1.8) {
               this.onPlayerHit(5);
             }
@@ -6821,13 +9595,80 @@ export class AssassinEngine {
         this.resolveCircleCollisions(npc.position, 0.42);
         npc.rig.root.position.copy(npc.position);
         npc.rig.root.rotation.y = npc.yaw;
-        const swing = npc.fightTimer > 0 ? Math.sin((npc.fightTimer / 0.35) * Math.PI) * 1.65 : 0;
-        npc.rig.rightArm.rotation.x = -0.95 - swing;
-        npc.rig.leftArm.rotation.x = -0.85 + swing * 0.6;
-        const s = Math.sin(npc.walkPhase) * 0.42;
-        npc.rig.leftLeg.rotation.x = s;
-        npc.rig.rightLeg.rotation.x = -s;
-        npc.rig.bodyPivot.position.y = 0.94;
+
+        if (isNewMode) {
+          // Video 3 (0:08-0:16) Boxed-Up Guard Stance, Weave, Telegraphed Hook/Cross & Hit Flinch
+          const flinch = (npc.hitFlinchTimer ?? 0) > 0;
+          const punchP = npc.fightTimer > 0 ? THREE.MathUtils.clamp(1 - npc.fightTimer / 0.42, 0, 1) : 0;
+          const weave = Math.sin(this.totalTime * 5.2 + (npc.id.charCodeAt(0) ?? 0));
+          const stepS = Math.sin(npc.walkPhase) * 0.32;
+          npc.rig.bodyPivot.position.y = 0.89 + Math.abs(weave) * 0.025;
+          npc.rig.leftLeg.rotation.x = -0.26 + stepS;
+          npc.rig.rightLeg.rotation.x = 0.26 - stepS;
+          npc.rig.leftKnee.rotation.x = 0.42 + Math.max(0, -stepS) * 0.55;
+          npc.rig.rightKnee.rotation.x = 0.48 + Math.max(0, stepS) * 0.55;
+
+          if (flinch) {
+            npc.rig.spinePivot.rotation.set(-0.24, -0.18, weave * 0.08);
+            npc.rig.head.rotation.x = -0.44;
+            npc.rig.leftArm.rotation.set(-1.32, 0, 0.14);
+            npc.rig.rightArm.rotation.set(-1.26, 0, -0.14);
+            npc.rig.leftForearm.rotation.x = -1.68;
+            npc.rig.rightForearm.rotation.x = -1.62;
+          } else if (punchP > 0) {
+            let rArmX = -1.08;
+            let rArmZ = -0.12;
+            let rElbow = -1.68;
+            let spineY = 0.24;
+            let spineX = 0.16;
+            if (punchP < 0.28) {
+              const w = punchP / 0.28;
+              rArmX = THREE.MathUtils.lerp(-1.08, 0.24, w);
+              rArmZ = -0.38 * w;
+              rElbow = -1.55;
+              spineY = THREE.MathUtils.lerp(0.24, -0.44, w);
+            } else if (punchP < 0.62) {
+              const w = (punchP - 0.28) / 0.34;
+              rArmX = THREE.MathUtils.lerp(0.24, -1.52, w);
+              rArmZ = THREE.MathUtils.lerp(-0.38, 0.05, w);
+              rElbow = THREE.MathUtils.lerp(-1.55, -0.18, w);
+              spineY = THREE.MathUtils.lerp(-0.44, 0.52, w);
+              spineX = 0.26 * w;
+            } else {
+              const w = (punchP - 0.62) / 0.38;
+              rArmX = THREE.MathUtils.lerp(-1.52, -1.08, w);
+              rElbow = THREE.MathUtils.lerp(-0.18, -1.68, w);
+              spineY = THREE.MathUtils.lerp(0.52, 0.24, w);
+            }
+            npc.rig.spinePivot.rotation.set(spineX, spineY, weave * 0.08);
+            npc.rig.head.rotation.x = 0.06;
+            npc.rig.rightArm.rotation.set(rArmX, 0, rArmZ);
+            npc.rig.rightForearm.rotation.x = rElbow;
+            npc.rig.leftArm.rotation.set(-1.14, 0, 0.12);
+            npc.rig.leftForearm.rotation.x = -1.72;
+          } else {
+            // Active boxed-up bobbing guard
+            npc.rig.spinePivot.rotation.set(0.16, 0.24, weave * 0.11);
+            npc.rig.head.rotation.x = 0.08;
+            npc.rig.leftArm.rotation.set(-1.08 + weave * 0.06, 0, 0.12);
+            npc.rig.rightArm.rotation.set(-1.12 - weave * 0.06, 0, -0.12);
+            npc.rig.leftForearm.rotation.x = -1.72;
+            npc.rig.rightForearm.rotation.x = -1.68;
+          }
+        } else {
+          const swing = npc.fightTimer > 0 ? Math.sin((npc.fightTimer / 0.42) * Math.PI) * 1.65 : 0;
+          npc.rig.rightArm.rotation.x = -0.95 - swing;
+          npc.rig.leftArm.rotation.x = -0.85 + swing * 0.6;
+          const s = Math.sin(npc.walkPhase) * 0.42;
+          npc.rig.leftLeg.rotation.x = s;
+          npc.rig.rightLeg.rotation.x = -s;
+          npc.rig.rightForearm.rotation.x = 0;
+          npc.rig.leftForearm.rotation.x = 0;
+          npc.rig.leftKnee.rotation.x = 0;
+          npc.rig.rightKnee.rotation.x = 0;
+          npc.rig.spinePivot.rotation.set(0, 0, 0);
+          npc.rig.bodyPivot.position.y = 0.94;
+        }
         continue;
       }
 
@@ -6841,6 +9682,12 @@ export class AssassinEngine {
         npc.rig.rightLeg.rotation.x = -s;
         npc.rig.leftArm.rotation.x = -s * 0.35;
         npc.rig.rightArm.rotation.x = this.policeDispatch.stage === 'halting' ? -1.1 : s * 0.35;
+        if (isNewMode) {
+          npc.rig.leftKnee.rotation.x = moving ? 0.14 + Math.max(0, -s) * 0.9 : 0.08;
+          npc.rig.rightKnee.rotation.x = moving ? 0.14 + Math.max(0, s) * 0.9 : 0.08;
+          npc.rig.leftForearm.rotation.x = -0.24;
+          npc.rig.rightForearm.rotation.x = this.policeDispatch.stage === 'halting' ? -0.35 : -0.24;
+        }
         npc.rig.bodyPivot.position.y = 0.94;
         continue;
       }
@@ -6854,6 +9701,12 @@ export class AssassinEngine {
         const s = this.policeDispatch.stage === 'escorting' ? Math.sin(npc.walkPhase) * 0.38 : 0;
         npc.rig.leftLeg.rotation.x = s;
         npc.rig.rightLeg.rotation.x = -s;
+        if (isNewMode) {
+          npc.rig.leftForearm.rotation.x = -0.5;
+          npc.rig.rightForearm.rotation.x = -0.5;
+          npc.rig.leftKnee.rotation.x = Math.max(0, -s) * 0.7;
+          npc.rig.rightKnee.rotation.x = Math.max(0, s) * 0.7;
+        }
         npc.rig.bodyPivot.position.y = 0.94;
         continue;
       }
@@ -6897,13 +9750,99 @@ export class AssassinEngine {
         npc.rig.rightLeg.rotation.x = -stepS;
         npc.rig.rightArm.rotation.x = enemy ? -0.95 - swing : -stepS * 0.4;
         npc.rig.leftArm.rotation.x = enemy ? -0.8 + swing * 0.5 : stepS * 0.4;
+        if (isNewMode) {
+          npc.rig.leftKnee.rotation.x = d > stopDist ? 0.14 + Math.max(0, -stepS) * 0.9 : 0.08;
+          npc.rig.rightKnee.rotation.x = d > stopDist ? 0.14 + Math.max(0, stepS) * 0.9 : 0.08;
+          npc.rig.leftForearm.rotation.x = enemy ? -0.95 : -0.25 - Math.max(0, stepS) * 0.4;
+          npc.rig.rightForearm.rotation.x = enemy ? -0.85 : -0.25 - Math.max(0, -stepS) * 0.4;
+        }
         npc.rig.bodyPivot.position.y = 0.94;
         continue;
       }
 
+      // 1. NEW MODE: Oncoming Vehicle Avoidance AI
+      if (isNewMode && movingVehicles.length > 0) {
+        let threatCar: DriveableVehicleSpec | null = null;
+        let threatSide = 1;
+        let threatDist = 16;
+        for (const car of movingVehicles) {
+          const toNpcX = npc.position.x - car.position.x;
+          const toNpcZ = npc.position.z - car.position.z;
+          const d = Math.hypot(toNpcX, toNpcZ);
+          if (d > 16 || d < 0.2 || Math.abs(npc.position.y - car.position.y) > 2.2) continue;
+          const sign = car.speed >= 0 ? 1 : -1;
+          const fwdX = Math.sin(car.yaw) * sign;
+          const fwdZ = Math.cos(car.yaw) * sign;
+          const along = toNpcX * fwdX + toNpcZ * fwdZ;
+          if (along < 0.4 || along > threatDist) continue;
+          const rightX = Math.cos(car.yaw);
+          const rightZ = -Math.sin(car.yaw);
+          const lat = toNpcX * rightX + toNpcZ * rightZ;
+          if (Math.abs(lat) < 2.85) {
+            threatCar = car;
+            threatDist = along;
+            threatSide = lat >= 0 ? 1 : -1;
+          }
+        }
+        if (threatCar && (npc.dodgeTimer ?? 0) <= 0.15) {
+          const wasFresh = (npc.dodgeTimer ?? 0) <= 0;
+          npc.dodgeTimer = 0.95;
+          npc.dodgeDirX = Math.cos(threatCar.yaw) * threatSide;
+          npc.dodgeDirZ = -Math.sin(threatCar.yaw) * threatSide;
+          npc.chatPartnerId = null;
+          npc.chatTimer = 0;
+          const lookCarYaw = Math.atan2(
+            threatCar.position.x - npc.position.x,
+            threatCar.position.z - npc.position.z,
+          );
+          let headDiff = lookCarYaw - npc.yaw;
+          while (headDiff > Math.PI) headDiff -= Math.PI * 2;
+          while (headDiff < -Math.PI) headDiff += Math.PI * 2;
+          npc.headYaw = THREE.MathUtils.clamp(headDiff, -0.95, 0.95);
+          if (wasFresh && distToPlayer < 24 && npc.speechCooldown <= 0) {
+            npc.speechCooldown = 5;
+            this.speakNpc(npc, 'npc_dodge_car');
+          }
+        }
+      }
+
+      // 2. NEW MODE: Pointing weapon at NPC causes them to drop what they hold & raise hands in fear
+      if (
+        playerAimingWeapon &&
+        distToPlayer < 13.5 &&
+        npc.role !== 'marshal' &&
+        npc.role !== 'police' &&
+        npc.alertState !== 'combat'
+      ) {
+        const toNpc = _v3
+          .set(npc.position.x - this.camera.position.x, npc.position.y + 1.3 - this.camera.position.y, npc.position.z - this.camera.position.z)
+          .normalize();
+        if (
+          _camDir.dot(toNpc) > 0.91 &&
+          this.hasLineOfSight(
+            this.playerPos.clone().setY(this.playerPos.y + 1.4),
+            npc.position.clone().setY(npc.position.y + 1.4),
+          )
+        ) {
+          const firstFear = npc.alertState !== 'surrender';
+          npc.alertState = 'surrender';
+          npc.surrenderTimer = 5.5;
+          npc.chatPartnerId = null;
+          npc.chatTimer = 0;
+          if (!npc.hasDroppedProp) {
+            npc.hasDroppedProp = true;
+            this.dropNpcHeldProps(npc);
+          }
+          if (firstFear && npc.speechCooldown <= 0) {
+            npc.speechCooldown = 4.5;
+            this.speakNpc(npc, 'npc_surrender');
+          }
+        }
+      }
+
       // IMPORTANT: When wantedLevel === 0, NPCs perceive player as a normal citizen,
       // EXCEPT when WANTED posters are up (or kills occurred), staring longer makes them recognize your face & call 911!
-      if (this.wantedLevel > 0 && inCone) {
+      if (this.wantedLevel > 0 && inCone && npc.alertState !== 'surrender') {
         npc.rig.phoneMesh.visible = false;
         npc.rig.posterMesh.visible = false;
         if (
@@ -6951,6 +9890,7 @@ export class AssassinEngine {
         !this.helpedNpcIds.has(npc.id) &&
         npc.alertState !== 'fleeing' &&
         npc.alertState !== 'cowering' &&
+        npc.alertState !== 'surrender' &&
         npc.alertState !== 'combat' &&
         npc.alertState !== 'threaten' &&
         !npc.isPoliceOfficer
@@ -7008,7 +9948,7 @@ export class AssassinEngine {
           npc.alertState === 'threaten' ||
           npc.alertState === 'calling_police'
           ? 0xef4444
-          : npc.alertState === 'staring'
+          : npc.alertState === 'staring' || npc.alertState === 'surrender'
             ? 0xf97316
             : npc.alertState === 'fleeing' || npc.alertState === 'cowering'
               ? 0xfbbf24
@@ -7022,9 +9962,29 @@ export class AssassinEngine {
       let hangingNow = false;
       let shelteredInRain = false;
       let hurryingInRain = false;
+      let chattingWithPartner = false;
+      const dodgingCarNow = isNewMode && (npc.dodgeTimer ?? 0) > 0;
 
       // State Machine Execution
-      if (npc.alertState === 'staring') {
+      if (dodgingCarNow) {
+        npc.dodgeTimer = Math.max(0, (npc.dodgeTimer ?? 0) - dt);
+        const dx = npc.dodgeDirX ?? 1;
+        const dz = npc.dodgeDirZ ?? 0;
+        npc.position.x += dx * 6.8 * dt;
+        npc.position.z += dz * 6.8 * dt;
+        npc.yaw = this.dampAngle(npc.yaw, Math.atan2(dx, dz), 14, dt);
+        npc.walkPhase += dt * 13;
+      } else if (npc.alertState === 'surrender') {
+        const targetYaw = Math.atan2(dirToPlayer.x, dirToPlayer.z);
+        npc.yaw = this.dampAngle(npc.yaw, targetYaw, 10, dt);
+        npc.surrenderTimer = Math.max(0, (npc.surrenderTimer ?? 0) - dt);
+        if (npc.surrenderTimer <= 0 || !isNewMode) {
+          npc.alertState =
+            npc.role === 'civilian' || npc.role === 'collector' || npc.role === 'poor'
+              ? 'fleeing'
+              : 'patrol';
+        }
+      } else if (npc.alertState === 'staring') {
         const targetYaw = Math.atan2(dirToPlayer.x, dirToPlayer.z);
         npc.yaw = this.dampAngle(npc.yaw, targetYaw, 8, dt);
       } else if (npc.alertState === 'calling_police') {
@@ -7112,7 +10072,78 @@ export class AssassinEngine {
             !npc.isIndoorStore &&
             !npc.isBoutiqueResident;
 
-          if (this.weather === 'rain' && isOutdoorCiv) {
+          // NEW MODE: NPC-to-NPC Street Conversations
+          let chatPartner: NpcEntity | undefined;
+          if (isNewMode && this.weather !== 'rain' && !npc.isIndoorStore && !npc.isBoutiqueResident) {
+            if (npc.chatPartnerId && (npc.chatTimer ?? 0) > 0) {
+              chatPartner = this.npcs.find(
+                (o) =>
+                  o.id === npc.chatPartnerId &&
+                  !o.disposed &&
+                  o.alertState !== 'eliminated' &&
+                  (o.alertState === 'neutral' || o.alertState === 'patrol'),
+              );
+              if (!chatPartner || npc.position.distanceTo(chatPartner.position) > 4.2) {
+                npc.chatPartnerId = null;
+                npc.chatTimer = 0;
+                chatPartner = undefined;
+              }
+            } else if ((npc.chatCooldown ?? 0) <= 0 && (npc.chatTimer ?? 0) <= 0) {
+              // Pair with an available nearby pedestrian or guard
+              const candidate = this.npcs.find(
+                (o) =>
+                  o !== npc &&
+                  !o.disposed &&
+                  o.alertState !== 'eliminated' &&
+                  (o.alertState === 'neutral' || o.alertState === 'patrol') &&
+                  !o.chatPartnerId &&
+                  (o.chatCooldown ?? 0) <= 0 &&
+                  !o.isIndoorStore &&
+                  !o.isBoutiqueResident &&
+                  !o.targetPosterId &&
+                  npc.position.distanceTo(o.position) < 2.9 &&
+                  npc.position.distanceTo(o.position) > 0.75,
+              );
+              if (candidate) {
+                const chatDur = 4.2 + Math.random() * 1.6;
+                npc.chatPartnerId = candidate.id;
+                npc.chatTimer = chatDur;
+                npc.chatCooldown = 14 + Math.random() * 8;
+                candidate.chatPartnerId = npc.id;
+                candidate.chatTimer = chatDur;
+                candidate.chatCooldown = 14 + Math.random() * 8;
+                chatPartner = candidate;
+                if (distToPlayer < 22 && npc.speechCooldown <= 0) {
+                  npc.speechCooldown = 8;
+                  this.speakNpc(npc, 'npc_social_1');
+                  candidate.speechCooldown = 6;
+                }
+              } else {
+                npc.chatCooldown = 1.6;
+              }
+            }
+          }
+
+          if (chatPartner && (npc.chatTimer ?? 0) > 0) {
+            chattingWithPartner = true;
+            npc.chatTimer = Math.max(0, (npc.chatTimer ?? 0) - dt);
+            const partnerYaw = Math.atan2(
+              chatPartner.position.x - npc.position.x,
+              chatPartner.position.z - npc.position.z,
+            );
+            npc.yaw = this.dampAngle(npc.yaw, partnerYaw, 6, dt);
+            let hDiff = partnerYaw - npc.yaw;
+            while (hDiff > Math.PI) hDiff -= Math.PI * 2;
+            while (hDiff < -Math.PI) hDiff += Math.PI * 2;
+            npc.headYaw = THREE.MathUtils.clamp(hDiff, -0.75, 0.75);
+            npc.headPitch = Math.sin(this.totalTime * 4.5 + (npc.id.charCodeAt(0) ?? 0)) * 0.08;
+            if (npc.chatTimer <= 1.9 && npc.chatTimer > 1.75 && distToPlayer < 22 && npc.id > chatPartner.id) {
+              this.speakNpc(npc, 'npc_social_2');
+            }
+            if (npc.chatTimer <= 0) {
+              npc.chatPartnerId = null;
+            }
+          } else if (this.weather === 'rain' && isOutdoorCiv) {
             const shelter = this.getNearestShelterPoint(npc.position);
             if (
               this.isPositionSheltered(npc.position) ||
@@ -7170,7 +10201,7 @@ export class AssassinEngine {
             }
           }
 
-          if (npc.speechCooldown <= 0) {
+          if (!chattingWithPartner && npc.speechCooldown <= 0) {
             npc.speechCooldown = 9 + Math.random() * 11;
             if (npc.role === 'civilian') {
               const line =
@@ -7212,19 +10243,68 @@ export class AssassinEngine {
           }
         }
       } else if (npc.alertState === 'fleeing') {
-        // Run directly away from the player!
-        _v1.subVectors(npc.position, this.playerPos);
-        _v1.y = 0;
-        if (_v1.lengthSq() > 0.01) {
-          _v1.normalize();
-          npc.position.addScaledVector(_v1, 5.8 * dt);
-          npc.yaw = this.dampAngle(
-            npc.yaw,
-            Math.atan2(_v1.x, _v1.z),
-            10,
-            dt,
+        const injurySpeedMult =
+          isNewMode && (npc.wounds?.leftLeg || npc.wounds?.rightLeg)
+            ? 0.48
+            : isNewMode && npc.severedArm
+              ? 0.62
+              : 1.0;
+
+        if (isNewMode && npc.witnessPhase === 'shock_stop') {
+          npc.witnessPhaseTimer = Math.max(0, (npc.witnessPhaseTimer ?? 0) - dt);
+          const focus = npc.witnessFocusPos ?? this.playerPos;
+          const lookYaw = Math.atan2(
+            focus.x - npc.position.x,
+            focus.z - npc.position.z,
           );
-          npc.walkPhase += dt * 11;
+          let diff = lookYaw - npc.yaw;
+          while (diff > Math.PI) diff -= Math.PI * 2;
+          while (diff < -Math.PI) diff += Math.PI * 2;
+          if (Math.abs(diff) > 0.85) {
+            npc.yaw = this.dampAngle(npc.yaw, lookYaw, 7, dt);
+            diff = lookYaw - npc.yaw;
+            while (diff > Math.PI) diff -= Math.PI * 2;
+            while (diff < -Math.PI) diff += Math.PI * 2;
+          }
+          npc.headYaw = THREE.MathUtils.clamp(diff, -0.95, 0.95);
+          if (npc.witnessPhaseTimer <= 0) {
+            npc.witnessPhase = 'brisk_walk';
+            npc.witnessPhaseTimer = 1.15;
+          }
+        } else if (isNewMode && npc.witnessPhase === 'brisk_walk') {
+          npc.witnessPhaseTimer = Math.max(0, (npc.witnessPhaseTimer ?? 0) - dt);
+          _v1.subVectors(npc.position, this.playerPos);
+          _v1.y = 0;
+          if (_v1.lengthSq() > 0.01) {
+            _v1.normalize();
+            npc.position.addScaledVector(_v1, 3.45 * injurySpeedMult * dt);
+            npc.yaw = this.dampAngle(
+              npc.yaw,
+              Math.atan2(_v1.x, _v1.z),
+              9,
+              dt,
+            );
+            npc.walkPhase += dt * 7.6 * injurySpeedMult;
+          }
+          if (npc.witnessPhaseTimer <= 0) {
+            npc.witnessPhase = 'sprint';
+          }
+        } else {
+          // Run directly away from the player!
+          _v1.subVectors(npc.position, this.playerPos);
+          _v1.y = 0;
+          if (_v1.lengthSq() > 0.01) {
+            _v1.normalize();
+            const fleeSpeed = (isNewMode ? 6.2 : 5.8) * injurySpeedMult;
+            npc.position.addScaledVector(_v1, fleeSpeed * dt);
+            npc.yaw = this.dampAngle(
+              npc.yaw,
+              Math.atan2(_v1.x, _v1.z),
+              10,
+              dt,
+            );
+            npc.walkPhase += dt * 11 * injurySpeedMult;
+          }
         }
         if (npc.speechCooldown <= 0 && distToPlayer < 26) {
           npc.speechCooldown = 5 + Math.random() * 6;
@@ -7287,7 +10367,7 @@ export class AssassinEngine {
           }
         }
 
-        if (inCone && npc.attackCooldown <= 0) {
+        if (inCone && npc.attackCooldown <= 0 && npc.severedArm !== 'right') {
           if (npc.role === 'heavy' && distToPlayer < 2.5 && !this.activeVehicle) {
             npc.attackCooldown = 1.3;
             this.onPlayerHit(24);
@@ -7337,48 +10417,352 @@ export class AssassinEngine {
         npc.rig.leftArm.rotation.x = -2.1 + Math.sin(this.totalTime * 11) * 0.25;
         npc.rig.rightArm.rotation.x = -2.1 - Math.sin(this.totalTime * 11) * 0.25;
         npc.rig.bodyPivot.position.y = 0.94 + Math.abs(Math.sin(this.totalTime * 9)) * 0.06;
+        if (isNewMode) {
+          npc.rig.leftForearm.rotation.x = -0.55;
+          npc.rig.rightForearm.rotation.x = -0.55;
+        }
         continue;
       }
 
-      // Pose arms & legs based on state
+      // Pose arms, forearms/elbows, legs, knees, spine & head based on state & realismMode
+      const witnessStopped = isNewMode && npc.alertState === 'fleeing' && npc.witnessPhase === 'shock_stop';
+      const witnessBrisk = isNewMode && npc.alertState === 'fleeing' && npc.witnessPhase === 'brisk_walk';
       const isMoving =
+        dodgingCarNow ||
         (!hangingNow &&
           !shelteredInRain &&
+          !chattingWithPartner &&
           (npc.alertState === 'neutral' || npc.alertState === 'patrol')) ||
-        npc.alertState === 'fleeing' ||
+        (npc.alertState === 'fleeing' && !witnessStopped) ||
         npc.alertState === 'suspicious' ||
         npc.alertState === 'combat';
-      const s = isMoving ? Math.sin(npc.walkPhase) * 0.55 : 0;
-      npc.rig.leftLeg.rotation.x = s;
-      npc.rig.rightLeg.rotation.x = -s;
+      const isFastMove =
+        dodgingCarNow || (npc.alertState === 'fleeing' && !witnessStopped && !witnessBrisk);
+      const legStrideScale = isFastMove ? 0.78 : 0.55;
+      const s = isMoving ? Math.sin(npc.walkPhase) * legStrideScale : 0;
+      const sc = isMoving ? Math.cos(npc.walkPhase) : 0;
+      const hasLegWound = Boolean(isNewMode && (npc.wounds?.leftLeg || npc.wounds?.rightLeg));
+      npc.rig.leftLeg.rotation.x =
+        isNewMode && npc.wounds?.leftLeg ? s * 0.55 : s;
+      npc.rig.rightLeg.rotation.x =
+        isNewMode && npc.wounds?.rightLeg ? -s * 0.55 : -s;
 
-      npc.rig.leftForearm.rotation.x =
-        npc.alertState === 'calling_police'
-          ? -1.1
-          : hurryingInRain
-            ? -1.18
-            : 0;
-      npc.rig.rightForearm.rotation.x = hangingNow ? -0.45 : 0;
+      if (isNewMode) {
+        const flinchingNpc = (npc.hitFlinchTimer ?? 0) > 0;
+        const grabbingWound =
+          ((npc.woundGrabTimer ?? 0) > 0 && Boolean(npc.activeGrabZone)) ||
+          Boolean(npc.severedArm);
+        const grabZone = npc.severedArm
+          ? npc.severedArm === 'left'
+            ? 'leftArm'
+            : 'rightArm'
+          : npc.activeGrabZone;
 
-      if (npc.alertState === 'cowering') {
+        // Articulated knees & heel-to-toe ankles
+        const leftKneeAngle =
+          npc.alertState === 'cowering'
+            ? 0.92
+            : npc.alertState === 'surrender'
+              ? 0.24
+              : isMoving
+                ? (isFastMove ? 0.2 : 0.12) +
+                  Math.max(0, sc) * (isFastMove ? 1.05 : 0.68) +
+                  Math.max(0, -s) * 0.38
+                : chattingWithPartner
+                  ? 0.14
+                  : 0.06;
+        const rightKneeAngle =
+          npc.alertState === 'cowering'
+            ? 0.92
+            : npc.alertState === 'surrender'
+              ? 0.24
+              : isMoving
+                ? (isFastMove ? 0.2 : 0.12) +
+                  Math.max(0, -sc) * (isFastMove ? 1.05 : 0.68) +
+                  Math.max(0, s) * 0.38
+                : 0.06;
+        npc.rig.leftKnee.rotation.x = THREE.MathUtils.damp(npc.rig.leftKnee.rotation.x, leftKneeAngle, 15, dt);
+        npc.rig.rightKnee.rotation.x = THREE.MathUtils.damp(npc.rig.rightKnee.rotation.x, rightKneeAngle, 15, dt);
+        npc.rig.leftAnkle.rotation.x = isMoving
+          ? THREE.MathUtils.clamp(Math.max(0, -s) * 0.34 - Math.max(0, s) * 0.24, -0.28, 0.36)
+          : 0;
+        npc.rig.rightAnkle.rotation.x = isMoving
+          ? THREE.MathUtils.clamp(Math.max(0, s) * 0.34 - Math.max(0, -s) * 0.24, -0.28, 0.36)
+          : 0;
+
+        // Spine & pelvic twist / flinch / pain hunch
+        const targetSpineY = chattingWithPartner ? 0.16 : isMoving ? s * 0.18 : 0.04;
+        const targetSpineX =
+          grabbingWound && (grabZone === 'leftLeg' || grabZone === 'rightLeg')
+            ? 0.42
+            : grabbingWound
+              ? 0.26
+              : flinchingNpc
+                ? -0.24
+                : isFastMove
+                  ? 0.24
+                  : witnessBrisk
+                    ? 0.12
+                    : 0.04;
+        const targetSpineZ =
+          npc.severedArm === 'left'
+            ? 0.14
+            : npc.severedArm === 'right'
+              ? -0.14
+              : isMoving
+                ? -s * 0.045
+                : 0;
+        npc.rig.spinePivot.rotation.y = THREE.MathUtils.damp(npc.rig.spinePivot.rotation.y, targetSpineY, 10, dt);
+        npc.rig.spinePivot.rotation.x = THREE.MathUtils.damp(npc.rig.spinePivot.rotation.x, targetSpineX, 12, dt);
+        npc.rig.spinePivot.rotation.z = THREE.MathUtils.damp(npc.rig.spinePivot.rotation.z, targetSpineZ, 10, dt);
+
+        // Head turning (witness shock turn / oncoming car / weapon / conversation / passing pedestrians)
+        let targetHeadYaw = 0;
+        let targetHeadPitch = 0;
+        if (witnessStopped) {
+          targetHeadYaw = npc.headYaw ?? 0;
+          targetHeadPitch = -0.14;
+        } else if (witnessBrisk && (npc.witnessPhaseTimer ?? 0) > 0.65) {
+          targetHeadYaw = 0.72;
+          targetHeadPitch = -0.06;
+        } else if (grabbingWound) {
+          targetHeadYaw = grabZone === 'leftArm' ? 0.38 : grabZone === 'rightArm' ? -0.38 : 0.12;
+          targetHeadPitch = 0.22;
+        } else if (flinchingNpc) {
+          targetHeadYaw = 0.25;
+          targetHeadPitch = -0.38;
+        } else if (dodgingCarNow) {
+          targetHeadYaw = npc.headYaw ?? 0;
+          targetHeadPitch = -0.14;
+        } else if (npc.alertState === 'surrender') {
+          targetHeadYaw = Math.sin(this.totalTime * 6.5) * 0.22;
+          targetHeadPitch = -0.12;
+        } else if (chattingWithPartner) {
+          targetHeadYaw = npc.headYaw ?? 0;
+          targetHeadPitch = npc.headPitch ?? 0;
+        } else if (distToPlayer < 8.0 && (npc.alertState === 'patrol' || npc.alertState === 'neutral')) {
+          const lookYaw = Math.atan2(dirToPlayer.x, dirToPlayer.z);
+          let diff = lookYaw - npc.yaw;
+          while (diff > Math.PI) diff -= Math.PI * 2;
+          while (diff < -Math.PI) diff += Math.PI * 2;
+          if (Math.abs(diff) < 1.18) {
+            targetHeadYaw = diff * 0.85;
+          }
+        } else if (isMoving) {
+          targetHeadYaw = Math.sin(this.totalTime * 0.85 + (npc.position.x + npc.position.z) * 0.15) * 0.28;
+        }
+        npc.rig.neckPivot.rotation.y = THREE.MathUtils.damp(
+          npc.rig.neckPivot.rotation.y,
+          targetHeadYaw,
+          witnessStopped ? 16 : 7,
+          dt,
+        );
+        npc.rig.head.rotation.x = THREE.MathUtils.damp(npc.rig.head.rotation.x, targetHeadPitch, 8, dt);
+
+        // Articulated forearms / elbows & expressive wrists (including wound-grabbing)
+        const talkSeed = npc.id.charCodeAt(0) ?? 0;
+        const chatWave = chattingWithPartner ? Math.sin(this.totalTime * 3.8 + talkSeed) : 0;
+        const talkerTurn = talkSeed % 2 === 0;
+        npc.rig.leftForearm.rotation.x =
+          grabbingWound
+            ? grabZone === 'neck'
+              ? -1.75
+              : grabZone === 'torso'
+                ? -1.45
+                : grabZone === 'rightArm'
+                  ? -1.48
+                  : grabZone === 'leftLeg' || grabZone === 'rightLeg'
+                    ? -0.78
+                    : -0.95
+            : witnessStopped
+              ? -1.12
+              : flinchingNpc
+                ? -1.55
+                : npc.alertState === 'calling_police'
+                  ? -1.25
+                  : npc.alertState === 'surrender'
+                    ? -0.58 + Math.sin(this.totalTime * 9) * 0.08
+                    : hurryingInRain
+                      ? -1.24
+                      : chattingWithPartner
+                        ? talkerTurn
+                          ? -1.12 + chatWave * 0.34
+                          : -0.34
+                        : isFastMove
+                          ? -1.35 - Math.max(0, s) * 0.25
+                          : witnessBrisk
+                            ? -0.68 - Math.max(0, s) * 0.32
+                            : isMoving
+                              ? -0.34 - Math.max(0, s) * 0.45
+                              : -0.22;
+        npc.rig.rightForearm.rotation.x =
+          grabbingWound
+            ? grabZone === 'neck'
+              ? -1.75
+              : grabZone === 'torso'
+                ? -1.45
+                : grabZone === 'leftArm'
+                  ? -1.48
+                  : grabZone === 'leftLeg' || grabZone === 'rightLeg'
+                    ? -0.78
+                    : -0.95
+            : witnessStopped
+              ? -1.04
+              : flinchingNpc
+                ? -1.5
+                : npc.alertState === 'surrender'
+                  ? -0.58 - Math.sin(this.totalTime * 9) * 0.08
+                  : hangingNow
+                    ? -0.55
+                    : npc.alertState === 'combat' || npc.alertState === 'threaten'
+                      ? -0.35
+                      : chattingWithPartner
+                        ? !talkerTurn
+                          ? -1.16 - chatWave * 0.34
+                          : -0.32
+                        : isFastMove
+                          ? -1.35 - Math.max(0, -s) * 0.25
+                          : witnessBrisk
+                            ? -0.68 - Math.max(0, -s) * 0.32
+                            : isMoving
+                              ? -0.34 - Math.max(0, -s) * 0.45
+                              : -0.22;
+        npc.rig.leftWrist.rotation.z = chattingWithPartner && talkerTurn ? chatWave * 0.42 : 0;
+        npc.rig.rightWrist.rotation.z = chattingWithPartner && !talkerTurn ? -chatWave * 0.42 : 0;
+      } else {
+        // Classic Old mode: knees & extra head/spine joints frozen
+        npc.rig.leftKnee.rotation.set(0, 0, 0);
+        npc.rig.rightKnee.rotation.set(0, 0, 0);
+        npc.rig.leftAnkle.rotation.set(0, 0, 0);
+        npc.rig.rightAnkle.rotation.set(0, 0, 0);
+        npc.rig.spinePivot.rotation.set(0, 0, 0);
+        npc.rig.neckPivot.rotation.set(0, 0, 0);
+        npc.rig.head.rotation.set(0, 0, 0);
+        npc.rig.leftWrist.rotation.set(0, 0, 0);
+        npc.rig.rightWrist.rotation.set(0, 0, 0);
+        npc.rig.leftForearm.rotation.x =
+          npc.alertState === 'calling_police'
+            ? -1.1
+            : hurryingInRain
+              ? -1.18
+              : 0;
+        npc.rig.rightForearm.rotation.x = hangingNow ? -0.45 : 0;
+      }
+
+      const walkCogBounce =
+        isNewMode && isMoving
+          ? Math.cos(npc.walkPhase * 2) * (isFastMove ? 0.042 : 0.022) -
+            (hasLegWound ? Math.abs(Math.min(0, s)) * 0.09 : 0)
+          : 0;
+
+      const grabbingWoundPose =
+        isNewMode &&
+        (((npc.woundGrabTimer ?? 0) > 0 && Boolean(npc.activeGrabZone)) ||
+          Boolean(npc.severedArm));
+      const activeZone = npc.severedArm
+        ? npc.severedArm === 'left'
+          ? 'leftArm'
+          : 'rightArm'
+        : npc.activeGrabZone;
+
+      if (grabbingWoundPose && activeZone) {
+        const shiver = Math.sin(this.totalTime * 14) * 0.05;
+        if (activeZone === 'leftArm') {
+          // Left arm wounded/severed: right arm reaches across chest to clutch left arm!
+          npc.rig.leftArm.rotation.set(-0.48 + shiver, 0, -0.18);
+          npc.rig.rightArm.rotation.set(-0.9 + shiver, 0.52, 0.36);
+          npc.rig.bodyPivot.position.y = 0.91 + walkCogBounce;
+        } else if (activeZone === 'rightArm') {
+          // Right arm wounded/severed: left arm reaches across chest to clutch right arm!
+          npc.rig.rightArm.rotation.set(-0.48 - shiver, 0, 0.18);
+          npc.rig.leftArm.rotation.set(-0.9 - shiver, -0.52, -0.36);
+          npc.rig.bodyPivot.position.y = 0.91 + walkCogBounce;
+        } else if (activeZone === 'neck') {
+          npc.rig.leftArm.rotation.set(-1.35 + shiver, 0.32, -0.32);
+          npc.rig.rightArm.rotation.set(-1.35 - shiver, -0.32, 0.32);
+          npc.rig.bodyPivot.position.y = 0.89 + walkCogBounce;
+        } else if (activeZone === 'torso') {
+          // Clutching chest / stomach where shot or slashed
+          npc.rig.leftArm.rotation.set(-0.82 + shiver, -0.42, -0.28);
+          npc.rig.rightArm.rotation.set(-0.78 - shiver, 0.42, 0.28);
+          npc.rig.bodyPivot.position.y = 0.9 + walkCogBounce;
+        } else if (activeZone === 'leftLeg') {
+          npc.rig.leftArm.rotation.set(-0.78, 0, -0.08);
+          npc.rig.rightArm.rotation.set(-0.42, 0, 0.12);
+          npc.rig.bodyPivot.position.y = 0.84 + walkCogBounce;
+        } else if (activeZone === 'rightLeg') {
+          npc.rig.rightArm.rotation.set(-0.78, 0, 0.08);
+          npc.rig.leftArm.rotation.set(-0.42, 0, -0.12);
+          npc.rig.bodyPivot.position.y = 0.84 + walkCogBounce;
+        } else {
+          npc.rig.leftArm.rotation.set(-0.85, -0.35, -0.2);
+          npc.rig.rightArm.rotation.set(-0.85, 0.35, 0.2);
+          npc.rig.bodyPivot.position.y = 0.9 + walkCogBounce;
+        }
+      } else if (isNewMode && (npc.hitFlinchTimer ?? 0) > 0) {
+        npc.rig.leftArm.rotation.x = -1.25;
+        npc.rig.rightArm.rotation.x = -1.18;
+        npc.rig.leftArm.rotation.z = 0.14;
+        npc.rig.rightArm.rotation.z = -0.14;
+        npc.rig.bodyPivot.position.y = 0.91;
+      } else if (npc.alertState === 'surrender') {
+        npc.rig.leftArm.rotation.x = -2.75;
+        npc.rig.rightArm.rotation.x = -2.75;
+        npc.rig.leftArm.rotation.z = 0.25;
+        npc.rig.rightArm.rotation.z = -0.25;
+        npc.rig.bodyPivot.position.y = 0.91;
+      } else if (dodgingCarNow) {
+        npc.rig.leftArm.rotation.x = -1.55 + s * 0.55;
+        npc.rig.rightArm.rotation.x = -1.55 - s * 0.55;
+        npc.rig.leftArm.rotation.z = 0.08;
+        npc.rig.rightArm.rotation.z = -0.08;
+        npc.rig.bodyPivot.position.y = 0.9 + walkCogBounce;
+      } else if (chattingWithPartner) {
+        const talkSeed = npc.id.charCodeAt(0) ?? 0;
+        const g = Math.sin(this.totalTime * 3.8 + talkSeed) * 0.24;
+        const talkerTurn = talkSeed % 2 === 0;
+        npc.rig.leftArm.rotation.x = talkerTurn ? -0.68 + g : -0.14;
+        npc.rig.rightArm.rotation.x = !talkerTurn ? -0.72 - g : -0.14;
+        npc.rig.leftArm.rotation.z = talkerTurn ? 0.16 : 0.05;
+        npc.rig.rightArm.rotation.z = !talkerTurn ? -0.16 : -0.05;
+        npc.rig.bodyPivot.position.y = 0.94;
+      } else if (npc.alertState === 'cowering') {
         npc.rig.leftArm.rotation.x = -2.35;
         npc.rig.rightArm.rotation.x = -2.35;
+        npc.rig.leftArm.rotation.z = 0;
+        npc.rig.rightArm.rotation.z = 0;
         npc.rig.bodyPivot.position.y = 0.78;
       } else if (npc.alertState === 'fleeing') {
-        npc.rig.leftArm.rotation.x = -1.7 + s * 0.6;
-        npc.rig.rightArm.rotation.x = -1.7 - s * 0.6;
-        npc.rig.bodyPivot.position.y = 0.94;
+        if (witnessStopped) {
+          npc.rig.leftArm.rotation.set(-0.55, 0, 0.22);
+          npc.rig.rightArm.rotation.set(-0.52, 0, -0.22);
+          npc.rig.bodyPivot.position.y = 0.94;
+        } else if (witnessBrisk) {
+          npc.rig.leftArm.rotation.set(-s * 0.65, 0, 0.06);
+          npc.rig.rightArm.rotation.set(s * 0.65, 0, -0.06);
+          npc.rig.bodyPivot.position.y = 0.94 + walkCogBounce;
+        } else {
+          npc.rig.leftArm.rotation.set(isNewMode ? -s * 0.82 : -1.7 + s * 0.6, 0, isNewMode ? 0.08 : 0);
+          npc.rig.rightArm.rotation.set(isNewMode ? s * 0.82 : -1.7 - s * 0.6, 0, isNewMode ? -0.08 : 0);
+          npc.rig.bodyPivot.position.y = 0.94 + walkCogBounce;
+        }
       } else if (npc.alertState === 'calling_police') {
         npc.rig.leftArm.rotation.x = -1.75;
         npc.rig.rightArm.rotation.x = 0.12;
+        npc.rig.leftArm.rotation.z = 0;
+        npc.rig.rightArm.rotation.z = 0;
         npc.rig.bodyPivot.position.y = 0.94;
       } else if (npc.alertState === 'staring') {
         npc.rig.leftArm.rotation.x = -0.25;
         npc.rig.rightArm.rotation.x = -0.18;
+        npc.rig.leftArm.rotation.z = 0;
+        npc.rig.rightArm.rotation.z = 0;
         npc.rig.bodyPivot.position.y = 0.94;
       } else if (hangingNow) {
         npc.rig.rightArm.rotation.x = -1.45;
         npc.rig.leftArm.rotation.x = -0.35;
+        npc.rig.leftArm.rotation.z = 0;
+        npc.rig.rightArm.rotation.z = 0;
         npc.rig.bodyPivot.position.y = 0.94;
       } else if (
         npc.alertState === 'combat' ||
@@ -7386,17 +10770,21 @@ export class AssassinEngine {
       ) {
         npc.rig.rightArm.rotation.x = -Math.PI * 0.48;
         npc.rig.leftArm.rotation.x = s * 0.4;
-        npc.rig.bodyPivot.position.y = 0.94;
+        npc.rig.leftArm.rotation.z = 0;
+        npc.rig.rightArm.rotation.z = 0;
+        npc.rig.bodyPivot.position.y = 0.94 + walkCogBounce;
       } else if (hurryingInRain) {
         // Shield head from heavy rain while hurrying for shelter
         npc.rig.leftArm.rotation.x = -1.65;
         npc.rig.rightArm.rotation.x = -s * 0.5;
-        npc.rig.bodyPivot.position.y = 0.91;
+        npc.rig.leftArm.rotation.z = 0;
+        npc.rig.rightArm.rotation.z = 0;
+        npc.rig.bodyPivot.position.y = 0.91 + walkCogBounce;
       } else {
-        npc.rig.rightArm.rotation.x = -s * 0.4;
-        npc.rig.leftArm.rotation.x = s * 0.4;
+        npc.rig.rightArm.rotation.set(-s * 0.45, 0, isNewMode ? -0.06 : 0);
+        npc.rig.leftArm.rotation.set(s * 0.45, 0, isNewMode ? 0.06 : 0);
         npc.rig.bodyPivot.position.y =
-          this.weather === 'rain' && !shelteredInRain ? 0.91 : 0.94;
+          (this.weather === 'rain' && !shelteredInRain ? 0.91 : 0.94) + walkCogBounce;
       }
     }
   }
@@ -7480,7 +10868,9 @@ export class AssassinEngine {
     this.camera.lookAt(this.currentCamLook);
 
     const sprinting =
-      this.keys.has('ShiftLeft') || this.keys.has('ShiftRight');
+      this.keys.has('ShiftLeft') ||
+      this.keys.has('ShiftRight') ||
+      this.virtualSprint;
     const speedKmh = this.activeVehicle ? Math.abs(this.activeVehicle.speed) * 3.6 : 0;
     const baseFov =
       this.cameraPreset === 'regen'
@@ -7573,6 +10963,18 @@ export class AssassinEngine {
     const chosenBed = this.chosenHotelRoom
       ? this.hotelVex.rooms[this.chosenHotelRoom].bedPos
       : undefined;
+    const nearTrashFoot =
+      !this.activeVehicle &&
+      this.trashStops.find(
+        (ts) => !ts.collected && this.playerPos.distanceTo(ts.pos) < 3.2,
+      );
+    const nearTrashTruck =
+      this.activeVehicle?.variant === 'garbage_truck'
+        ? this.trashStops.find(
+            (ts) => !ts.collected && ts.pos.distanceTo(this.activeVehicle!.position) < 5.5,
+          )
+        : undefined;
+
     if (
       this.activeCinematic !== 'none' ||
       this.lockpickMinigameOpen ||
@@ -7581,8 +10983,12 @@ export class AssassinEngine {
       this.phoneOpen
     ) {
       contextPrompt = null;
+    } else if (nearTrashTruck) {
+      contextPrompt = t.promptTruckCollectTrash;
     } else if (this.activeVehicle) {
       contextPrompt = t.promptExitCar;
+    } else if (nearTrashFoot) {
+      contextPrompt = t.promptCollectTrash;
     } else if (nearElevator) {
       contextPrompt = t.promptElevator;
     } else if (nearBarWine) {
@@ -7629,11 +11035,14 @@ export class AssassinEngine {
     } else if (talkTarget) {
       contextPrompt = `${t.promptTalk} ${talkTarget.name}`;
     } else if (nearVehicle) {
-      contextPrompt = nearVehicle.locked
-        ? this.equippedWeapon === 'lockpick'
-          ? t.promptUnlockCar
-          : t.promptSmashCar
-        : t.promptEnterCar;
+      contextPrompt =
+        this.realismMode === 'new' && (nearVehicle.isNpcTraffic || nearVehicle.driverModel.visible)
+          ? t.promptCarjack
+          : nearVehicle.locked
+            ? this.equippedWeapon === 'lockpick'
+              ? t.promptUnlockCar
+              : t.promptSmashCar
+            : t.promptEnterCar;
     } else if (stealthCandidate) {
       contextPrompt = `${t.promptStrike} ${stealthCandidate.name}`;
     }
@@ -7773,6 +11182,16 @@ export class AssassinEngine {
         done: this.skyRelayHacked,
       });
     }
+    const trashTotal = this.trashStops.length || 5;
+    const trashCollected = this.trashCollectedIds.size;
+    const trashMissionDone = trashCollected >= trashTotal;
+    if (this.watchedVideoIds.has('vid_trash') || trashCollected > 0) {
+      activeSideMissions.push({
+        id: 'trash_route',
+        title: `${t.missionTrashTitle} (${trashCollected}/${trashTotal})`,
+        done: trashMissionDone,
+      });
+    }
 
     const missionsCompleted =
       (this.oakDriveRecovered ? 1 : 0) +
@@ -7781,7 +11200,8 @@ export class AssassinEngine {
       (this.bankDataHacked ? 1 : 0) +
       (this.airportBriefcaseRecovered ? 1 : 0) +
       (this.coastPackageRecovered ? 1 : 0) +
-      (this.skyRelayHacked ? 1 : 0);
+      (this.skyRelayHacked ? 1 : 0) +
+      (trashMissionDone ? 1 : 0);
 
     const inSupermarket =
       this.currentMap === 'city' &&
@@ -7797,6 +11217,11 @@ export class AssassinEngine {
     this.onSnapshot({
       phase: this.phase,
       language: this.language,
+      playMode: this.playMode,
+      realismMode: this.realismMode,
+      mpRoomCode: this.mpRoomCode,
+      mpConnectedPlayers: this.mpConnectedPlayers,
+      mpStatus: this.mpStatus,
       weather: this.weather,
       weatherVisibilityPct: Math.round(
         WEATHER_CONFIGS[this.weather].sightMult * 100,
@@ -7819,6 +11244,11 @@ export class AssassinEngine {
       hasWine: this.hasWine,
       wineDelivered: this.wineDelivered,
       drunkTimer: this.drunkTimer,
+      consumableInventory: { ...this.consumableInventory },
+      equippedConsumable: this.equippedConsumable,
+      trashCollected,
+      trashTotal,
+      trashMissionDone,
       hotelFloor: this.getHotelFloor(),
       elevatorMenuOpen: this.elevatorMenuOpen,
       phoneOpen: this.phoneOpen,
@@ -7857,7 +11287,9 @@ export class AssassinEngine {
       weaponWheelOpen: this.weaponWheelOpen,
       isCrouching: this.crouchToggled,
       isSprinting:
-        this.keys.has('ShiftLeft') || this.keys.has('ShiftRight'),
+        this.keys.has('ShiftLeft') ||
+        this.keys.has('ShiftRight') ||
+        this.virtualSprint,
       isRegenerating: this.isRegenerating,
       activeRegenStage: this.activeRegenStage,
       isRagdoll: this.isRagdoll,
@@ -7891,6 +11323,7 @@ export class AssassinEngine {
 
   public dispose() {
     this.disposed = true;
+    this.disconnectMultiplayer();
     cancelAnimationFrame(this.frameId);
     clearTimeout(this.frameId);
     this.sound.setSupermarketMusic(false);
@@ -7906,6 +11339,10 @@ export class AssassinEngine {
     dom.removeEventListener('mousedown', this.handleMouseDown);
     window.removeEventListener('mousemove', this.handleMouseMove);
     window.removeEventListener('mouseup', this.handleMouseUp);
+    dom.removeEventListener('touchstart', this.handleTouchStart);
+    dom.removeEventListener('touchmove', this.handleTouchMove);
+    dom.removeEventListener('touchend', this.handleTouchEnd);
+    dom.removeEventListener('touchcancel', this.handleTouchEnd);
     dom.removeEventListener('contextmenu', this.handleContextMenu);
     dom.removeEventListener('webglcontextlost', this.handleWebglLost);
 
@@ -7916,7 +11353,21 @@ export class AssassinEngine {
       m.geometry.dispose();
       (m.material as THREE.Material).dispose();
     });
-    this.disposables.forEach((d) => d.dispose());
+    this.clearParticlesAndDebris();
+    this.disposables.forEach((d) => {
+      try {
+        d.dispose();
+      } catch {
+        // ignore
+      }
+    });
+    this.persistentDisposables.forEach((d) => {
+      try {
+        d.dispose();
+      } catch {
+        // ignore
+      }
+    });
     this.birdDisposables.forEach((d) => d.dispose());
     this.npcs.forEach((n) => n.rig.disposables.forEach((d) => d.dispose()));
     this.kunaiGeo.dispose();
@@ -7924,6 +11375,11 @@ export class AssassinEngine {
     this.bulletGeo.dispose();
     this.bulletMat.dispose();
     this.playerBulletMat.dispose();
+    if (this.introBulletMesh) {
+      this.scene.remove(this.introBulletMesh);
+      this.introBulletMesh.geometry.dispose();
+      (this.introBulletMesh.material as THREE.Material).dispose();
+    }
     this.renderer.dispose();
     if (dom.parentElement === this.container) {
       this.container.removeChild(dom);

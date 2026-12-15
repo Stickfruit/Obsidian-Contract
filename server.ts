@@ -1,8 +1,11 @@
 import "dotenv/config";
 import express from "express";
 import fs from "fs";
+import http from "http";
 import path from "path";
+import crypto from "crypto";
 import { fileURLToPath } from "url";
+import { WebSocketServer, WebSocket } from "ws";
 import { GoogleGenAI, ThinkingLevel } from "@google/genai";
 
 const __filename = fileURLToPath(import.meta.url);
@@ -297,7 +300,178 @@ async function startServer() {
     });
   }
 
-  app.listen(PORT, "0.0.0.0", () => {
+  const httpServer = http.createServer(app);
+  const wss = new WebSocketServer({ server: httpServer, path: "/ws" });
+
+  interface RoomPlayer {
+    id: string;
+    name: string;
+    room: string;
+    mapId: string;
+    x: number;
+    y: number;
+    z: number;
+    yaw: number;
+    outfit: string;
+    weapon: string;
+    consumable: string | null;
+    inVehicle: boolean;
+    vehicleVariant: string | null;
+    speed: number;
+    crouching: boolean;
+    moving: boolean;
+  }
+
+  interface ClientRecord {
+    ws: WebSocket;
+    player: RoomPlayer;
+  }
+
+  const rooms = new Map<string, Map<string, ClientRecord>>();
+  const roomCollectedTrash = new Map<string, Set<string>>();
+
+  const sanitizeRoom = (raw: unknown): string => {
+    const str = typeof raw === "string" ? raw.trim().toUpperCase() : "";
+    const clean = str.replace(/[^A-Z0-9_-]/g, "").slice(0, 16);
+    return clean || "OBSIDIAN-1";
+  };
+
+  const broadcastRoom = (roomCode: string, payload: unknown, excludeId?: string) => {
+    const roomMap = rooms.get(roomCode);
+    if (!roomMap) return;
+    const raw = JSON.stringify(payload);
+    for (const [peerId, rec] of roomMap.entries()) {
+      if (excludeId && peerId === excludeId) continue;
+      if (rec.ws.readyState === WebSocket.OPEN) {
+        rec.ws.send(raw);
+      }
+    }
+  };
+
+  wss.on("connection", (ws) => {
+    const clientId = crypto.randomUUID();
+    let currentRoom: string | null = null;
+
+    const leaveCurrentRoom = () => {
+      if (!currentRoom) return;
+      const roomMap = rooms.get(currentRoom);
+      if (roomMap) {
+        roomMap.delete(clientId);
+        broadcastRoom(currentRoom, { type: "player:left", clientId });
+        broadcastRoom(currentRoom, { type: "room:count", count: roomMap.size });
+        if (roomMap.size === 0) {
+          rooms.delete(currentRoom);
+          roomCollectedTrash.delete(currentRoom);
+        }
+      }
+      currentRoom = null;
+    };
+
+    ws.on("message", (buf) => {
+      let msg: Record<string, unknown>;
+      try {
+        msg = JSON.parse(buf.toString()) as Record<string, unknown>;
+      } catch {
+        return;
+      }
+
+      if (msg.type === "join") {
+        leaveCurrentRoom();
+        const roomCode = sanitizeRoom(msg.room);
+        currentRoom = roomCode;
+        let roomMap = rooms.get(roomCode);
+        if (!roomMap) {
+          roomMap = new Map<string, ClientRecord>();
+          rooms.set(roomCode, roomMap);
+        }
+        const safeName =
+          typeof msg.name === "string" && msg.name.trim()
+            ? msg.name.trim().slice(0, 20)
+            : `Operative-${clientId.slice(0, 4).toUpperCase()}`;
+
+        const player: RoomPlayer = {
+          id: clientId,
+          name: safeName,
+          room: roomCode,
+          mapId: typeof msg.mapId === "string" ? msg.mapId : "city",
+          x: Number.isFinite(Number(msg.x)) ? Number(msg.x) : 0,
+          y: Number.isFinite(Number(msg.y)) ? Number(msg.y) : 0,
+          z: Number.isFinite(Number(msg.z)) ? Number(msg.z) : 44,
+          yaw: Number.isFinite(Number(msg.yaw)) ? Number(msg.yaw) : Math.PI,
+          outfit: typeof msg.outfit === "string" ? msg.outfit : "tactical",
+          weapon: typeof msg.weapon === "string" ? msg.weapon : "blades",
+          consumable: typeof msg.consumable === "string" ? msg.consumable : null,
+          inVehicle: Boolean(msg.inVehicle),
+          vehicleVariant: typeof msg.vehicleVariant === "string" ? msg.vehicleVariant : null,
+          speed: Number.isFinite(Number(msg.speed)) ? Number(msg.speed) : 0,
+          crouching: Boolean(msg.crouching),
+          moving: Boolean(msg.moving),
+        };
+
+        const existingPlayers = Array.from(roomMap.values()).map((r) => r.player);
+        const collectedTrash = Array.from(roomCollectedTrash.get(roomCode) ?? []);
+        roomMap.set(clientId, { ws, player });
+
+        if (ws.readyState === WebSocket.OPEN) {
+          ws.send(
+            JSON.stringify({
+              type: "welcome",
+              clientId,
+              room: roomCode,
+              players: existingPlayers,
+              collectedTrash,
+              count: roomMap.size,
+            }),
+          );
+        }
+
+        broadcastRoom(roomCode, { type: "player:joined", player, count: roomMap.size }, clientId);
+        broadcastRoom(roomCode, { type: "room:count", count: roomMap.size });
+        return;
+      }
+
+      if (!currentRoom) return;
+      const roomMap = rooms.get(currentRoom);
+      const record = roomMap?.get(clientId);
+      if (!record) return;
+
+      if (msg.type === "state") {
+        const p = record.player;
+        if (typeof msg.mapId === "string") p.mapId = msg.mapId;
+        if (Number.isFinite(Number(msg.x))) p.x = Number(msg.x);
+        if (Number.isFinite(Number(msg.y))) p.y = Number(msg.y);
+        if (Number.isFinite(Number(msg.z))) p.z = Number(msg.z);
+        if (Number.isFinite(Number(msg.yaw))) p.yaw = Number(msg.yaw);
+        if (typeof msg.outfit === "string") p.outfit = msg.outfit;
+        if (typeof msg.weapon === "string") p.weapon = msg.weapon;
+        p.consumable = typeof msg.consumable === "string" ? msg.consumable : null;
+        p.inVehicle = Boolean(msg.inVehicle);
+        p.vehicleVariant = typeof msg.vehicleVariant === "string" ? msg.vehicleVariant : null;
+        if (Number.isFinite(Number(msg.speed))) p.speed = Number(msg.speed);
+        p.crouching = Boolean(msg.crouching);
+        p.moving = Boolean(msg.moving);
+
+        broadcastRoom(currentRoom, { type: "player:state", player: p }, clientId);
+      } else if (msg.type === "trash:collect" && typeof msg.trashId === "string") {
+        let trashSet = roomCollectedTrash.get(currentRoom);
+        if (!trashSet) {
+          trashSet = new Set<string>();
+          roomCollectedTrash.set(currentRoom, trashSet);
+        }
+        trashSet.add(msg.trashId);
+        broadcastRoom(
+          currentRoom,
+          { type: "trash:collected", trashId: msg.trashId, by: clientId },
+          clientId,
+        );
+      }
+    });
+
+    ws.on("close", leaveCurrentRoom);
+    ws.on("error", leaveCurrentRoom);
+  });
+
+  httpServer.listen(PORT, "0.0.0.0", () => {
     console.log(`Obsidian Contract server listening on http://0.0.0.0:${PORT}`);
   });
 }
